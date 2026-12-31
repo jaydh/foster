@@ -1,0 +1,9 @@
+# Paths whose changes get a strict review and a call-out in the daily digest
+# (see CLAUDE.md, "Autonomous workflow"). Globs, one per line.
+.github/**
+CLAUDE.md
+docs/GOALS.md
+**/Cargo.toml
+**/Cargo.lock
+crates/foster-server/src/**
+crates/foster-core/src/fx_on.rs

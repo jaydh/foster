@@ -1,0 +1,8 @@
+# PRs touching these wait for the owner's human:approved label after CI and
+# review (see CLAUDE.md, "Autonomous workflow"): the merge gate itself.
+.github/human-review-paths
+.github/protected-paths
+.github/loop/**
+.github/workflows/agent.yml
+.github/workflows/product.yml
+.github/workflows/ops.yml

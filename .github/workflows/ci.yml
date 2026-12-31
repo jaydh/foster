@@ -1,0 +1,76 @@
+name: CI
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # PRs: a new push supersedes the old run. main: let a running check finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+  # Uncapped, cargo starts a rustc per core and the shared runner node kills
+  # jobs with exit 137 (jaydh/circle#1132). jaydh/ci/workflow-lint enforces this.
+  CARGO_BUILD_JOBS: "4"
+  RUST_TEST_THREADS: "4"
+jobs:
+  workflow-lint:
+    # House rules shared by all of jaydh's repos (jaydh/ci/workflow-lint).
+    name: Workflow Lint
+    runs-on: arc-runner-set-k8s-foster
+    timeout-minutes: 10
+    container: debian:trixie-slim
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq git python3 python3-yaml >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jaydh/ci/workflow-lint@2b86415135f353f40221127bf40770ecc02ba4ed # v1.4.0
+  loop-config:
+    # The loop scripts live in jaydh/ci (tested there); this checks the repo's
+    # own part: .github/loop/config.sh parses and defines what they need.
+    name: Loop Config
+    runs-on: arc-runner-set-k8s-foster
+    container: debian:trixie-slim
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Loop config
+        run: |
+          bash -n .github/loop/config.sh
+          bash -c '. .github/loop/config.sh
+            for v in LOOP_REPO LOOP_BOT LOOP_PRODUCT LOOP_DOC; do [ -n "${!v}" ] || { echo "$v unset"; exit 1; }; done
+            [ -f "$LOOP_DOC" ] || { echo "$LOOP_DOC missing"; exit 1; }
+            declare -F loop_checks >/dev/null'
+  check:
+    # The same gate as the loop's loop_checks (.github/loop/config.sh).
+    name: Check
+    runs-on: arc-runner-set-k8s-foster
+    container: rust:1-trixie
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+            target
+            crates/foster-client/target
+          key: check-${{ hashFiles('Cargo.lock', 'crates/foster-client/Cargo.lock') }}
+          restore-keys: check-
+      - name: Toolchain
+        run: rustup component add rustfmt clippy && rustup target add wasm32-unknown-unknown
+      - name: Workspace
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+      - name: Client (wasm)
+        working-directory: crates/foster-client
+        run: |
+          cargo fmt --check
+          cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+          cargo build --release --target wasm32-unknown-unknown --locked
+          f=target/wasm32-unknown-unknown/release/foster_client.wasm
+          echo "foster_client.wasm (before wasm-bindgen): $(stat -c %s $f) bytes, gzip $(gzip -9c $f | wc -c)" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,56 @@
+name: Ops
+
+# Ops loop: reviews the last 6 hours of Actions and agent activity for problems
+# with the pipeline itself and files issues for the builders. See jaydh/ci loop/scripts/ops.sh.
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "Look-back window in hours"
+        default: "6"
+
+concurrency:
+  group: ops
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  checks: read
+  actions: write
+
+jobs:
+  step:
+    runs-on: arc-runner-set-k8s-foster
+    container: rust:1-trixie
+    timeout-minutes: 60
+    env:
+      # Uncapped, cargo starts 24 rustc jobs and test threads per run and the
+      # shared node kills jobs with exit 137 (#1132). jaydh/ci/workflow-lint enforces this.
+      CARGO_BUILD_JOBS: "4"
+      RUST_TEST_THREADS: "4"
+    steps:
+      - uses: jaydh/ci/loop-setup@2b86415135f353f40221127bf40770ecc02ba4ed # v1.4.0
+        timeout-minutes: 15
+        with:
+          rust-targets: wasm32-unknown-unknown
+      # Always main: PR-triggered runs would otherwise run the PR's own copy
+      # of the loop config with the secrets (and could approve themselves).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ secrets.AGENT_GH_TOKEN }}
+          # Keeps the PAT out of .git/config; the loop scripts authenticate git.
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jaydh/ci/loop@2b86415135f353f40221127bf40770ecc02ba4ed # v1.4.0
+        with:
+          role: ops
+          logs-name: ops-logs-${{ github.run_id }}
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN }}
+          CI_TOKEN: ${{ github.token }}
+          OPS_HOURS: ${{ inputs.hours || '6' }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
