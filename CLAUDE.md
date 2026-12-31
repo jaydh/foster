@@ -164,3 +164,76 @@ panics.
   is never a key on its own, so users can't address each other's sessions.
 - Session IDs from the client are just names within the user's own space;
   they're not authentication.
+
+## Checks
+
+Before committing, all of these must pass (CI's Check job and the agent
+loop's gate run the same):
+
+```bash
+cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked
+(cd crates/foster-client && cargo fmt --check && cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings)
+```
+
+Workflows run only on the homelab runners (`arc-runner-set-k8s-foster`), never
+GitHub-hosted ones; every job needs a `container:` and a timeout
+(jaydh/ci's workflow-lint enforces this).
+
+## Autonomous workflow
+
+The agent loops are the same ones jaydh/circle and jaydh/jaydanhoward run. Their
+scripts live in jaydh/ci (`loop/scripts/`), pinned by commit in
+`.github/workflows/{agent,product,ops}.yml`. Builders can't change them: a
+problem with the scripts themselves is filed `human: yes`. This repo's own part
+is `.github/loop/config.sh` (identity, `loop_checks`, prompt wording). What the
+loops work toward is `docs/GOALS.md`: Foster changes when its apps need it, so
+every issue cites a bug, a measured cost, missing coverage, or an app's need.
+The repo is public, so the loops act only on issues and comments by the owner's
+account: anyone else's never reach a model or count as work.
+
+- **Builder** (`agent.sh`): one Claude worker, plus an Ollama worker for
+  `risk:low` issues (if it fails, the issue gets `ollama-failed` and Claude
+  takes it). It first revises its PRs labeled `changes-requested`, then
+  implements `agent:ready` issues (oldest first; issues whose `Depends on #N`
+  lines name open issues wait).
+- **Product/review** (`product.sh`, Claude only): reviews each new PR commit and
+  either approves (`agent:approved`, merged once CI is green) or requests
+  specific changes. Roughly hourly, and whenever nothing is ready, it grooms
+  the backlog against `docs/GOALS.md`. Once a day it posts a digest on the
+  pinned "Project status" issue; the human steers by commenting there.
+- **Ops** (`ops.sh`, every 2 hours): reviews recent Actions and agent activity
+  and files `ops` issues for problems with the pipeline itself.
+
+Paths in `.github/protected-paths` get a strict review and are called out in the
+digest. PRs touching `.github/human-review-paths` (the merge gate itself) wait
+for the owner's `human:approved` label: never add or ask a script to add that
+label, and never weaken the gate.
+
+The loops run the model and `checks()` as a second user, `sandbox`, in its own
+clone (jaydh/ci `loop/scripts/lib.sh`, "Sandbox"). Only commits and `.agent/`
+files come back.
+
+When you are the builder:
+
+- Do the issue, then commit on the current branch with a clear message. Don't
+  push or open PRs: the script does that.
+- Apps pin Foster by rev, so a change reaches them only when their owner bumps
+  it. Keep changes backward compatible; if one can't be, add a migration note
+  to this file in the same PR.
+- If the issue is too big for one PR, implement a coherent slice and describe
+  the remaining work as follow-ups.
+- To file follow-up issues, write them to `.agent/followups.md`, one per
+  `## Title` section, with the body below it. Add `Depends on #N` lines when one
+  must merge first. Add a line `risk: low` only if it touches no protected path.
+  Work that needs repo admin settings, homelab configuration, or a change in
+  jaydh/files or jaydh/jaydanhoward must have a line `human: yes`. Before filing,
+  check the open `agent:needs-help` and `needs-human` issues and don't file the
+  same ask again, even reworded.
+- When revising after review, address every required change. If you disagree
+  with one, explain why in `.agent/reply.md` instead.
+- If you're blocked (the goal is unclear, a decision is needed), write the
+  question to `.agent/blocked.md` and stop.
+
+When you are the reviewer: never modify code; write `.agent/review.json` as
+instructed. Block only on what must change before merge; put nice-to-haves in
+follow-ups.

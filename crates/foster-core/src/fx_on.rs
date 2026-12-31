@@ -64,8 +64,12 @@ pub fn parse_fx_on(attr: &str) -> Vec<FxOn> {
                 Some((t, k)) => (t, Some(k.to_string()).filter(|k| !k.is_empty())),
                 None => (trigger, None),
             };
-            (!trigger.is_empty() && !event.is_empty())
-                .then(|| FxOn { trigger: trigger.to_string(), key, scope, event: event.to_string() })
+            (!trigger.is_empty() && !event.is_empty()).then(|| FxOn {
+                trigger: trigger.to_string(),
+                key,
+                scope,
+                event: event.to_string(),
+            })
         })
         .collect()
 }
@@ -75,25 +79,49 @@ mod tests {
     use super::*;
 
     fn on(trigger: &str, key: Option<&str>, event: &str) -> FxOn {
-        FxOn { trigger: trigger.into(), key: key.map(Into::into), scope: None, event: event.into() }
+        FxOn {
+            trigger: trigger.into(),
+            key: key.map(Into::into),
+            scope: None,
+            event: event.into(),
+        }
     }
 
     #[test]
     fn single_binding() {
-        assert_eq!(parse_fx_on("click->increment"), vec![on("click", None, "increment")]);
-        assert_eq!(parse_fx_on("click@outside->close"), vec![FxOn { scope: Some("outside".into()), ..on("click", None, "close") }]);
+        assert_eq!(
+            parse_fx_on("click->increment"),
+            vec![on("click", None, "increment")]
+        );
+        assert_eq!(
+            parse_fx_on("click@outside->close"),
+            vec![FxOn {
+                scope: Some("outside".into()),
+                ..on("click", None, "close")
+            }]
+        );
         assert_eq!(
             parse_fx_on("keydown.Escape@document->close"),
-            vec![FxOn { scope: Some("document".into()), ..on("keydown", Some("Escape"), "close") }]
+            vec![FxOn {
+                scope: Some("document".into()),
+                ..on("keydown", Some("Escape"), "close")
+            }]
         );
-        assert_eq!(parse_fx_on("click->theme:toggle"), vec![on("click", None, "theme:toggle")]);
+        assert_eq!(
+            parse_fx_on("click->theme:toggle"),
+            vec![on("click", None, "theme:toggle")]
+        );
     }
 
     #[test]
     fn several_bindings_with_keys() {
         assert_eq!(
             parse_fx_on("keydown.Enter->save  keydown.Escape->cancel input->draft"),
-            vec![on("keydown", Some("Enter"), "save"), on("keydown", Some("Escape"), "cancel"), on("input", None, "draft")]
+            vec![
+                on("keydown", Some("Enter"), "save"),
+                on("keydown", Some("Escape"), "cancel"),
+                on("input", None, "draft")
+            ]
         );
     }
 

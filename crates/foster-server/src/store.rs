@@ -30,11 +30,7 @@ pub enum StoreError {
 /// is the lock token; a Redis Lua CAS script or Postgres `WHERE version = $n`
 /// clause is the typical implementation.
 pub trait StateStore: Send + Sync + 'static {
-    fn load(
-        &self,
-        session: &str,
-        machine: &str,
-    ) -> impl Future<Output = Option<Snapshot>> + Send;
+    fn load(&self, session: &str, machine: &str) -> impl Future<Output = Option<Snapshot>> + Send;
 
     fn store(
         &self,
@@ -45,11 +41,7 @@ pub trait StateStore: Send + Sync + 'static {
 
     /// Return all snapshots recorded for this `(session, machine)` pair, oldest first.
     /// Capped at [`HISTORY_CAP`] entries; earlier snapshots are evicted.
-    fn history(
-        &self,
-        session: &str,
-        machine: &str,
-    ) -> impl Future<Output = Vec<Snapshot>> + Send;
+    fn history(&self, session: &str, machine: &str) -> impl Future<Output = Vec<Snapshot>> + Send;
 
     /// Atomically load the current snapshot, pass it to `f`, and store the result.
     ///
@@ -136,7 +128,11 @@ impl Default for InMemoryStore {
 impl InMemoryStore {
     /// A store that does (or doesn't) keep each instance's recent snapshots.
     pub fn with_history(history: bool) -> Self {
-        Self { inner: Default::default(), hist: Default::default(), history }
+        Self {
+            inner: Default::default(),
+            hist: Default::default(),
+            history,
+        }
     }
 
     fn record(&self, key: (String, String), snap: &Snapshot) {
@@ -239,7 +235,11 @@ impl StateStore for InMemoryStore {
         Ok(next)
     }
 
-    async fn evict_idle(&self, idle: Duration, keep: &(dyn Fn(&str, &str) -> bool + Send + Sync)) -> usize {
+    async fn evict_idle(
+        &self,
+        idle: Duration,
+        keep: &(dyn Fn(&str, &str) -> bool + Send + Sync),
+    ) -> usize {
         let gone: Vec<(String, String)> = {
             let mut map = self.inner.lock().unwrap();
             let gone: Vec<_> = map
@@ -404,7 +404,9 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
         store.store("fresh", "counter", &snap(1)).await.unwrap();
-        let n = store.evict_idle(Duration::from_millis(20), &|s, _| s == "kept").await;
+        let n = store
+            .evict_idle(Duration::from_millis(20), &|s, _| s == "kept")
+            .await;
         assert_eq!(n, 1);
         assert!(store.load("old", "counter").await.is_none());
         assert!(store.history("old", "counter").await.is_empty());
@@ -435,13 +437,15 @@ mod tests {
             s1.apply("s", "counter", |current| {
                 let v = current.map(|s| s.version).unwrap_or(0);
                 Ok(snap(v + 1))
-            }).await
+            })
+            .await
         });
         let t2 = tokio::spawn(async move {
             s2.apply("s", "counter", |current| {
                 let v = current.map(|s| s.version).unwrap_or(0);
                 Ok(snap(v + 1))
-            }).await
+            })
+            .await
         });
 
         let r1 = t1.await.unwrap();

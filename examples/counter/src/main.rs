@@ -31,12 +31,20 @@ async fn main() {
     let count = |ctx: &serde_json::Value| ctx["count"].as_i64().unwrap_or(0);
     let machine = MachineBuilder::new("counter", "idle", json!({ "count": 0 }))
         .state("error")
-        .on("idle", "increment", "idle", move |ctx, _| Ok(json!({ "count": count(&ctx) + 1 })))
-        .on("idle", "decrement", "idle", move |ctx, _| Ok(json!({ "count": count(&ctx) - 1 })))
+        .on("idle", "increment", "idle", move |ctx, _| {
+            Ok(json!({ "count": count(&ctx) + 1 }))
+        })
+        .on("idle", "decrement", "idle", move |ctx, _| {
+            Ok(json!({ "count": count(&ctx) - 1 }))
+        })
         .on("idle", "reset", "idle", |_, _| Ok(json!({ "count": 0 })))
         .pass("idle", "break_it", "error")
         .pass("error", "recover", "idle")
-        .template(page("Foster • Counter", include_str!("../static/style.css"), BODY))
+        .template(page(
+            "Foster • Counter",
+            include_str!("../static/style.css"),
+            BODY,
+        ))
         .build();
 
     let machines = HashMap::from([("counter".to_string(), machine)]);

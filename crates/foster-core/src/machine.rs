@@ -40,7 +40,11 @@ pub enum LocalReduce {
     /// Shallow-merge the event payload's top-level keys into the context.
     Merge,
     /// List navigation — see [`step_list`].
-    Step { list: String, index: String, by: i64 },
+    Step {
+        list: String,
+        index: String,
+        by: i64,
+    },
 }
 
 impl LocalReduce {
@@ -75,7 +79,9 @@ pub fn step_list(ctx: Value, list: &str, index: &str, by: i64) -> Value {
 /// (including `null`, what the client sends for an event with no payload)
 /// leaves `ctx` unchanged; a non-object `ctx` is replaced by an empty object.
 pub fn merge_shallow(ctx: Value, payload: Value) -> Value {
-    let Value::Object(add) = payload else { return ctx };
+    let Value::Object(add) = payload else {
+        return ctx;
+    };
     let mut base = match ctx {
         Value::Object(m) => m,
         _ => serde_json::Map::new(),
@@ -122,10 +128,12 @@ impl LocalMachineDef {
             .transitions
             .get(state)
             .ok_or_else(|| MachineError::UnknownState(state.to_string()))?;
-        let edge = edges.get(event).ok_or_else(|| MachineError::InvalidTransition {
-            state: state.to_string(),
-            event: event.to_string(),
-        })?;
+        let edge = edges
+            .get(event)
+            .ok_or_else(|| MachineError::InvalidTransition {
+                state: state.to_string(),
+                event: event.to_string(),
+            })?;
         Ok((edge.target.clone(), edge.reduce.apply(ctx, payload)))
     }
 }
@@ -164,7 +172,13 @@ impl Machine {
                     .iter()
                     .map(|(event, def)| {
                         let reduce = def.local.clone().expect("checked in MachineBuilder::build");
-                        (event.clone(), LocalTransition { target: def.target.clone(), reduce })
+                        (
+                            event.clone(),
+                            LocalTransition {
+                                target: def.target.clone(),
+                                reduce,
+                            },
+                        )
                     })
                     .collect();
                 (from.clone(), edges)
@@ -285,7 +299,9 @@ impl Machine {
         let prefix = format!("{}:", self.id);
         for val in extract_attr_values(html, "fx-on") {
             for binding in crate::parse_fx_on(&val) {
-                let Some(event) = binding.event.strip_prefix(&prefix) else { continue };
+                let Some(event) = binding.event.strip_prefix(&prefix) else {
+                    continue;
+                };
                 if !valid_events.contains(event) {
                     errors.push(format!(
                         "fx-on=\"{val}\": event '{event}' not defined in machine '{}'",
@@ -449,7 +465,11 @@ fn find_matching_close(html: &str, tag: &str, from: usize) -> Option<usize> {
 /// Find the next `<tag` (or `</tag` when `closing`) at a proper tag-name boundary
 /// (followed by whitespace, `>`, or `/`) starting at or after `from`.
 fn find_tag_boundary(html: &str, tag: &str, from: usize, closing: bool) -> Option<usize> {
-    let needle = if closing { format!("</{tag}") } else { format!("<{tag}") };
+    let needle = if closing {
+        format!("</{tag}")
+    } else {
+        format!("<{tag}")
+    };
     let mut search_from = from;
     loop {
         let rel = html[search_from..].find(needle.as_str())?;
@@ -562,7 +582,10 @@ impl MachineBuilder {
             reduce: Some(Arc::new(|ctx, payload| Ok(merge_shallow(ctx, payload)))),
             local: Some(LocalReduce::Merge),
         };
-        self.states.entry(from.into()).or_default().insert(event.into(), def);
+        self.states
+            .entry(from.into())
+            .or_default()
+            .insert(event.into(), def);
         self
     }
 
@@ -584,14 +607,23 @@ impl MachineBuilder {
         index: impl Into<String>,
         by: i64,
     ) -> Self {
-        let reduce = LocalReduce::Step { list: list.into(), index: index.into(), by };
+        let reduce = LocalReduce::Step {
+            list: list.into(),
+            index: index.into(),
+            by,
+        };
         let for_server = reduce.clone();
         let def = TransitionDef {
             target: to.into(),
-            reduce: Some(Arc::new(move |ctx, payload| Ok(for_server.apply(ctx, payload)))),
+            reduce: Some(Arc::new(move |ctx, payload| {
+                Ok(for_server.apply(ctx, payload))
+            })),
             local: Some(reduce),
         };
-        self.states.entry(from.into()).or_default().insert(event.into(), def);
+        self.states
+            .entry(from.into())
+            .or_default()
+            .insert(event.into(), def);
         self
     }
 
@@ -608,10 +640,14 @@ impl MachineBuilder {
     ) -> Self {
         let from = from.into();
         let event = event.into();
-        self.states
-            .entry(from)
-            .or_default()
-            .insert(event, TransitionDef { target: to.into(), reduce: Some(Arc::new(reduce)), local: None });
+        self.states.entry(from).or_default().insert(
+            event,
+            TransitionDef {
+                target: to.into(),
+                reduce: Some(Arc::new(reduce)),
+                local: None,
+            },
+        );
         self
     }
 
@@ -624,10 +660,14 @@ impl MachineBuilder {
     ) -> Self {
         let from = from.into();
         let event = event.into();
-        self.states
-            .entry(from)
-            .or_default()
-            .insert(event, TransitionDef { target: to.into(), reduce: None, local: Some(LocalReduce::Pass) });
+        self.states.entry(from).or_default().insert(
+            event,
+            TransitionDef {
+                target: to.into(),
+                reduce: None,
+                local: Some(LocalReduce::Pass),
+            },
+        );
         self
     }
 
@@ -647,14 +687,18 @@ impl MachineBuilder {
                         def.local.is_some(),
                         "local machine '{}': transition '{from}' -[{event}]-> '{}' has a Rust \
                          reducer, which can't run in the browser — use .pass() or .merge()",
-                        self.id, def.target,
+                        self.id,
+                        def.target,
                     );
                 }
             }
             // Targets with no outgoing edges must still exist as states, so the
             // client can validate a persisted/server-rendered state against them.
-            let targets: Vec<String> =
-                self.states.values().flat_map(|e| e.values().map(|d| d.target.clone())).collect();
+            let targets: Vec<String> = self
+                .states
+                .values()
+                .flat_map(|e| e.values().map(|d| d.target.clone()))
+                .collect();
             for t in targets {
                 self.states.entry(t).or_default();
             }
@@ -686,7 +730,13 @@ impl MachineInstance {
     pub fn new(machine: Arc<Machine>) -> Self {
         let current_state = machine.initial_state.clone();
         let context = Arc::new(machine.initial_context.clone());
-        Self { machine, current_state, context, version: 0, last_event: None }
+        Self {
+            machine,
+            current_state,
+            context,
+            version: 0,
+            last_event: None,
+        }
     }
 
     /// Send an event, advance state, return the resulting snapshot.
@@ -697,10 +747,12 @@ impl MachineInstance {
             .get(&self.current_state)
             .ok_or_else(|| MachineError::UnknownState(self.current_state.clone()))?;
 
-        let def = transitions.get(event).ok_or_else(|| MachineError::InvalidTransition {
-            state: self.current_state.clone(),
-            event: event.to_string(),
-        })?;
+        let def = transitions
+            .get(event)
+            .ok_or_else(|| MachineError::InvalidTransition {
+                state: self.current_state.clone(),
+                event: event.to_string(),
+            })?;
 
         // The reducer gets its own copy (the one deep clone per transition):
         // the current context stays intact if it fails.
@@ -708,7 +760,6 @@ impl MachineInstance {
             Some(f) => Arc::new(f((*self.context).clone(), payload)?),
             None => Arc::clone(&self.context),
         };
-
 
         self.current_state = def.target.clone();
         self.context = next_context;
@@ -734,7 +785,6 @@ impl MachineInstance {
             return Err(MachineError::UnknownState(snap.state));
         }
 
-
         self.current_state = snap.state;
         self.context = snap.context;
         self.version = self.version.max(snap.version) + 1;
@@ -759,7 +809,6 @@ impl MachineInstance {
 mod tests {
     use super::*;
     use serde_json::json;
-
 
     fn counter_machine() -> Arc<Machine> {
         MachineBuilder::new("counter", "idle", json!({ "count": 0 }))
@@ -1041,7 +1090,10 @@ mod tests {
 
     #[test]
     fn merge_shallow_overwrites_top_level_keys_only() {
-        let out = merge_shallow(json!({"a": 1, "n": {"x": 1}}), json!({"a": 2, "n": {"y": 2}}));
+        let out = merge_shallow(
+            json!({"a": 1, "n": {"x": 1}}),
+            json!({"a": 2, "n": {"y": 2}}),
+        );
         assert_eq!(out, json!({"a": 2, "n": {"y": 2}}));
         assert_eq!(merge_shallow(json!({"a": 1}), json!(null)), json!({"a": 1}));
         assert_eq!(merge_shallow(json!(null), json!({"a": 1})), json!({"a": 1}));
@@ -1051,7 +1103,10 @@ mod tests {
     fn merge_transition_works_on_server_machines() {
         let mut m = MachineInstance::new(lightbox().build());
         let snap = m.send("open", json!({"idx": 3})).unwrap();
-        assert_eq!((snap.state.as_str(), &*snap.context), ("open", &json!({"idx": 3})));
+        assert_eq!(
+            (snap.state.as_str(), &*snap.context),
+            ("open", &json!({"idx": 3}))
+        );
     }
 
     #[test]
@@ -1064,9 +1119,13 @@ mod tests {
         let def = lightbox().persist().build().local_def().unwrap();
         assert!(def.persist);
         assert!(def.has_state("closed") && def.has_state("open"));
-        let (st, ctx) = def.send("closed", json!({}), "open", json!({"idx": 3})).unwrap();
+        let (st, ctx) = def
+            .send("closed", json!({}), "open", json!({"idx": 3}))
+            .unwrap();
         assert_eq!((st.as_str(), &ctx), ("open", &json!({"idx": 3})));
-        let (st, ctx) = def.send("open", ctx, "close", json!({"ignored": 1})).unwrap();
+        let (st, ctx) = def
+            .send("open", ctx, "close", json!({"ignored": 1}))
+            .unwrap();
         assert_eq!((st.as_str(), ctx), ("closed", json!({"idx": 3})));
         assert!(matches!(
             def.send("closed", json!({}), "close", json!(null)),
@@ -1077,15 +1136,23 @@ mod tests {
     #[test]
     fn local_def_round_trips_through_json() {
         let def = lightbox().local().build().local_def().unwrap();
-        let back: LocalMachineDef = serde_json::from_str(&serde_json::to_string(&def).unwrap()).unwrap();
+        let back: LocalMachineDef =
+            serde_json::from_str(&serde_json::to_string(&def).unwrap()).unwrap();
         assert_eq!(back.transitions["open"]["close"].reduce, LocalReduce::Pass);
-        assert_eq!(back.transitions["closed"]["open"].reduce, LocalReduce::Merge);
+        assert_eq!(
+            back.transitions["closed"]["open"].reduce,
+            LocalReduce::Merge
+        );
     }
 
     #[test]
     fn local_build_registers_terminal_targets_as_states() {
-        let def = MachineBuilder::new("m", "a", json!({})).pass("a", "go", "b").local().build()
-            .local_def().unwrap();
+        let def = MachineBuilder::new("m", "a", json!({}))
+            .pass("a", "go", "b")
+            .local()
+            .build()
+            .local_def()
+            .unwrap();
         assert!(def.has_state("b"));
     }
 
@@ -1108,22 +1175,49 @@ mod tests {
     fn step_list_wraps_and_merges_item() {
         let ctx = json!({"photos": [{"url": "a"}, {"url": "b"}, {"url": "c"}], "index": 0});
         let next = step_list(ctx.clone(), "photos", "index", 1);
-        assert_eq!((next["index"].as_i64(), next["url"].as_str()), (Some(1), Some("b")));
+        assert_eq!(
+            (next["index"].as_i64(), next["url"].as_str()),
+            (Some(1), Some("b"))
+        );
         let wrapped = step_list(ctx.clone(), "photos", "index", -1);
-        assert_eq!((wrapped["index"].as_i64(), wrapped["url"].as_str()), (Some(2), Some("c")));
-        assert_eq!(step_list(json!({"photos": []}), "photos", "index", 1), json!({"photos": []}));
+        assert_eq!(
+            (wrapped["index"].as_i64(), wrapped["url"].as_str()),
+            (Some(2), Some("c"))
+        );
+        assert_eq!(
+            step_list(json!({"photos": []}), "photos", "index", 1),
+            json!({"photos": []})
+        );
     }
 
     #[test]
     fn step_runs_the_same_on_server_and_local() {
-        let b = MachineBuilder::new("lb", "viewing", json!({"photos": [{"url": "a"}, {"url": "b"}], "index": 1}))
-            .step("viewing", "next", "viewing", "photos", "index", 1);
+        let b = MachineBuilder::new(
+            "lb",
+            "viewing",
+            json!({"photos": [{"url": "a"}, {"url": "b"}], "index": 1}),
+        )
+        .step("viewing", "next", "viewing", "photos", "index", 1);
         let mut server = MachineInstance::new(b.build());
         let s = server.send("next", json!(null)).unwrap();
-        let local = MachineBuilder::new("lb", "viewing", json!({"photos": [{"url": "a"}, {"url": "b"}], "index": 1}))
-            .step("viewing", "next", "viewing", "photos", "index", 1)
-            .local().build().local_def().unwrap();
-        let (_, lctx) = local.send("viewing", json!({"photos": [{"url": "a"}, {"url": "b"}], "index": 1}), "next", json!(null)).unwrap();
+        let local = MachineBuilder::new(
+            "lb",
+            "viewing",
+            json!({"photos": [{"url": "a"}, {"url": "b"}], "index": 1}),
+        )
+        .step("viewing", "next", "viewing", "photos", "index", 1)
+        .local()
+        .build()
+        .local_def()
+        .unwrap();
+        let (_, lctx) = local
+            .send(
+                "viewing",
+                json!({"photos": [{"url": "a"}, {"url": "b"}], "index": 1}),
+                "next",
+                json!(null),
+            )
+            .unwrap();
         assert_eq!(*s.context, lctx);
         assert_eq!(lctx["url"], "a");
     }
@@ -1131,10 +1225,17 @@ mod tests {
     #[test]
     fn cross_machine_events_validated_against_target() {
         let page = r#"<html fx-machine="theme"><div fx-machine="spy"><button fx-on="click->theme:toggle">t</button><main fx-on="enter->about"></main></div></html>"#;
-        let theme = MachineBuilder::new("theme", "light", json!({})).pass("light", "toggle", "dark").build();
-        let spy = MachineBuilder::new("spy", "about", json!({})).pass("about", "about", "about").build();
+        let theme = MachineBuilder::new("theme", "light", json!({}))
+            .pass("light", "toggle", "dark")
+            .build();
+        let spy = MachineBuilder::new("spy", "about", json!({}))
+            .pass("about", "about", "about")
+            .build();
         assert!(theme.validate_in(page).is_ok());
-        assert!(spy.validate_in(page).is_ok(), "spy doesn't own theme:toggle");
+        assert!(
+            spy.validate_in(page).is_ok(),
+            "spy doesn't own theme:toggle"
+        );
         let bad = page.replace("theme:toggle", "theme:nope");
         let errs = theme.validate_in(&bad).unwrap_err();
         assert!(errs[0].contains("'nope'"), "{errs:?}");

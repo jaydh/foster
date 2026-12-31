@@ -1,0 +1,107 @@
+name: Product
+
+# Product/review loop: reviews agent PRs (approve + merge, or request changes
+# that the builder picks up) and grooms the backlog. See jaydh/ci loop/scripts/product.sh.
+
+on:
+  # Review as soon as CI finishes on a PR; cron is a backstop.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  # pull_request_target: the workflow definition always comes from main.
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  schedule:
+    # GitHub's minimum; each run keeps working until nothing is ready.
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      groom:
+        description: "always | hourly | never"
+        default: hourly
+
+permissions:
+  contents: read
+  checks: read
+  # write: continue_if_needed() re-triggers this workflow via `gh workflow run`.
+  actions: write
+
+jobs:
+  step:
+    # Red or cancelled CI runs must not displace real work in the single-slot
+    # concurrency queue.
+    # Also skip events no agent PR can cause, so no runner is claimed to exit.
+    if: >-
+      (github.event_name != 'workflow_run' && github.event_name != 'pull_request_target') ||
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'pull_request_target' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (startsWith(github.event.pull_request.head.ref, 'agent/') ||
+         contains(github.event.pull_request.labels.*.name, 'agent')))
+    # One reviewer slot (one builder feeds it). More slots split PRs by
+    # number % N; merges are serialized by a lock in the loop's product.sh, and
+    # slot 0 also grooms.
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: ["0"]
+    concurrency:
+      group: product-${{ matrix.slot }}
+      cancel-in-progress: false
+    runs-on: arc-runner-set-k8s-foster
+    container: rust:1-trixie
+    # No shorter cap for idle runs: an empty review queue doesn't mean the run
+    # ends at once. Slots 1 and 2 only review, but slot 0 may still run a grooming
+    # pass (roughly hourly, or when no issue is ready) or the daily digest, both
+    # model calls. product.sh logs its elapsed time on exit (#759). A tighter cap
+    # would kill legitimate runs (#764).
+    timeout-minutes: 30
+    env:
+      # Uncapped, cargo starts 24 rustc jobs and test threads per run and the
+      # shared node kills jobs with exit 137 (#1132). jaydh/ci/workflow-lint enforces this.
+      CARGO_BUILD_JOBS: "4"
+      RUST_TEST_THREADS: "4"
+    steps:
+      - uses: jaydh/ci/loop-setup@2b86415135f353f40221127bf40770ecc02ba4ed # v1.4.0
+        timeout-minutes: 15
+        with:
+          rust-targets: wasm32-unknown-unknown
+      # Always main: PR-triggered runs would otherwise run the PR's own copy
+      # of the loop config with the secrets (and could approve themselves).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ secrets.AGENT_GH_TOKEN }}
+          # Keeps the PAT out of .git/config; the loop scripts authenticate git.
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jaydh/ci/sccache@2b86415135f353f40221127bf40770ecc02ba4ed # v1.4.0
+        with:
+          uid: "1002"
+      - name: Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+          key: agent-crates-v2-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            agent-crates-v2-
+            crates-v2-
+      - uses: jaydh/ci/loop@2b86415135f353f40221127bf40770ecc02ba4ed # v1.4.0
+        with:
+          role: product
+          logs-name: ${{ format('product-logs-{0}-{1}', github.run_id, matrix.slot) }}
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN }}
+          CI_TOKEN: ${{ github.token }}
+          AGENT_SLOT: ${{ matrix.slot }}
+          AGENT_SLOTS: "1"
+          AGENT_ROLE: product-${{ matrix.slot }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          OLLAMA_URL: ${{ vars.OLLAMA_URL || 'http://ollama.service.svc.cluster.local:11434' }}
+          OLLAMA_MODEL: ${{ vars.OLLAMA_MODEL || 'qwen3.8:27b' }}
+          PRODUCT_GROOM: ${{ inputs.groom || 'hourly' }}

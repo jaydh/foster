@@ -1,0 +1,109 @@
+name: Agent
+
+# Parallel autonomous builders (see the matrix below): pick `agent:ready` issues,
+# implement it with Claude Code (falling back to Ollama for `risk:low` issues
+# when Claude usage runs out), and open a PR. See jaydh/ci loop/scripts/agent.sh.
+
+on:
+  # Events do the real work; GitHub's cron is a slow, unreliable backstop.
+  # No `push` trigger: merges to main only re-triggered work the cron and the
+  # issue/label events already cover, and held runners 35-67 min (#807, #800).
+  issues:
+    types: [opened, labeled, reopened]
+  # pull_request_target: the workflow definition always comes from main.
+  pull_request_target:
+    types: [labeled]
+  schedule:
+    # GitHub's minimum; each run keeps working until nothing is ready.
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue number (optional; default: next agent:ready)"
+        default: ""
+
+permissions:
+  contents: read
+  # write: agent.sh re-triggers this workflow via `gh workflow run` (CI_TOKEN).
+  actions: write
+
+jobs:
+  step:
+    # Skip irrelevant events here so no runner is claimed just to exit.
+    # Triggers can't filter by label name, so this job-level `if` is the
+    # earliest point to drop labeled/opened events that cannot do work (#800).
+    if: >-
+      (github.event_name != 'pull_request_target' && github.event_name != 'issues') ||
+      (github.event_name == 'pull_request_target' &&
+        github.event.label.name == 'changes-requested') ||
+      (github.event_name == 'issues' &&
+        contains(github.event.issue.labels.*.name, 'agent:ready') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'agent:ready'))
+    # One Claude builder (slot 0; Claude usage is shared with jaydh/circle's and jaydh/jaydanhoward's
+    # loops) and "ollama", which runs small risk:low issues on fwd.
+    # Every PR, whoever wrote it, is reviewed by Claude in the product loop.
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: ["0", "ollama"]
+    # One run per worker at a time; a newer trigger waits (replacing an older
+    # waiting one), since each run keeps going until its queue is empty.
+    concurrency:
+      group: agent-${{ matrix.worker }}
+      cancel-in-progress: false
+    runs-on: arc-runner-set-k8s-foster
+    container: rust:1-trixie
+    # Idle runs need no shorter cap: the script exits as soon as the queue is empty
+    # (logs 'nothing to do' with elapsed time, #759), so the job timeout only bounds
+    # real work. A tighter cap would kill legitimate runs (#764).
+    # Capped at 90 (was 180): a run is one step, and long jobs hold runners CI needs (#776).
+    timeout-minutes: 90
+    env:
+      # Uncapped, cargo starts 24 rustc jobs and test threads per run and the
+      # shared node kills jobs with exit 137 (#1132). jaydh/ci/workflow-lint enforces this.
+      CARGO_BUILD_JOBS: "4"
+      RUST_TEST_THREADS: "4"
+    steps:
+      - uses: jaydh/ci/loop-setup@2b86415135f353f40221127bf40770ecc02ba4ed # v1.4.0
+        timeout-minutes: 15
+        with:
+          rust-targets: wasm32-unknown-unknown
+      # Always main: PR-triggered runs would otherwise run the PR's own copy
+      # of the loop config with the secrets (and could approve themselves).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ secrets.AGENT_GH_TOKEN }}
+          # Keeps the PAT out of .git/config; the loop scripts authenticate git.
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jaydh/ci/sccache@2b86415135f353f40221127bf40770ecc02ba4ed # v1.4.0
+        with:
+          uid: "1002"
+      - name: Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+          key: agent-crates-v2-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            agent-crates-v2-
+            crates-v2-
+      - uses: jaydh/ci/loop@2b86415135f353f40221127bf40770ecc02ba4ed # v1.4.0
+        with:
+          role: agent
+          logs-name: ${{ format('agent-logs-{0}-{1}', github.run_id, matrix.worker) }}
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN }}
+          CI_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          OLLAMA_URL: ${{ vars.OLLAMA_URL || 'http://ollama.service.svc.cluster.local:11434' }}
+          OLLAMA_MODEL: ${{ vars.OLLAMA_MODEL || 'qwen3.6:35b-a3b' }}
+          AGENT_BACKEND: ${{ matrix.worker == 'ollama' && 'ollama' || 'claude' }}
+          AGENT_SLOT: ${{ matrix.worker == 'ollama' && '0' || matrix.worker }}
+          AGENT_SLOTS: "1"
+          AGENT_ROLE: builder-${{ matrix.worker }}
+          # A manual single-issue run goes to Claude slot 0 only.
+          AGENT_ISSUE: ${{ matrix.worker == '0' && inputs.issue || '' }}
+          AGENT_SKIP: ${{ inputs.issue != '' && inputs.issue != null && matrix.worker != '0' && '1' || '' }}
