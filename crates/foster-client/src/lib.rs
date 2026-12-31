@@ -9,7 +9,10 @@ use std::collections::{HashMap, HashSet};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{Document, Element, EventSource, HtmlElement, MessageEvent, Request, RequestInit, RequestMode, Response};
+use web_sys::{
+    Document, Element, EventSource, HtmlElement, MessageEvent, Request, RequestInit, RequestMode,
+    Response,
+};
 
 // ── context cache ─────────────────────────────────────────────────────────────
 //
@@ -26,7 +29,9 @@ thread_local! {
 }
 
 fn store_snapshot(cache_key: &str, snap: &Snapshot) {
-    CONTEXT_CACHE.with(|c| { c.borrow_mut().insert(cache_key.to_string(), snap.clone()); });
+    CONTEXT_CACHE.with(|c| {
+        c.borrow_mut().insert(cache_key.to_string(), snap.clone());
+    });
 }
 
 fn cached(cache_key: &str) -> Option<Snapshot> {
@@ -38,7 +43,10 @@ fn has_context(cache_key: &str) -> bool {
 }
 
 fn load_context(cache_key: &str) -> Value {
-    cached(cache_key).map_or_else(|| Value::Object(Default::default()), |s| std::sync::Arc::unwrap_or_clone(s.context))
+    cached(cache_key).map_or_else(
+        || Value::Object(Default::default()),
+        |s| std::sync::Arc::unwrap_or_clone(s.context),
+    )
 }
 
 /// What [`apply_delta`] made of a patch.
@@ -52,7 +60,9 @@ enum Delta {
 }
 
 fn apply_delta(cache_key: &str, pe: ContextPatch) -> Delta {
-    let Some(have) = cached(cache_key) else { return Delta::Gap };
+    let Some(have) = cached(cache_key) else {
+        return Delta::Gap;
+    };
     if pe.version <= have.version {
         return Delta::Stale;
     }
@@ -63,7 +73,13 @@ fn apply_delta(cache_key: &str, pe: ContextPatch) -> Delta {
     if json_patch::patch(&mut ctx, &pe.patch.0).is_err() {
         return Delta::Gap;
     }
-    let snap = Snapshot { machine_id: pe.machine_id, state: pe.state, version: pe.version, last_event: pe.last_event, context: ctx.into() };
+    let snap = Snapshot {
+        machine_id: pe.machine_id,
+        state: pe.state,
+        version: pe.version,
+        last_event: pe.last_event,
+        context: ctx.into(),
+    };
     store_snapshot(cache_key, &snap);
     Delta::Applied(snap)
 }
@@ -101,7 +117,9 @@ thread_local! {
 }
 
 fn read_local_defs(document: &Document) -> HashMap<String, LocalMachineDef> {
-    let Some(el) = document.get_element_by_id("fx-local-machines") else { return HashMap::new() };
+    let Some(el) = document.get_element_by_id("fx-local-machines") else {
+        return HashMap::new();
+    };
     let json = el.text_content().unwrap_or_default();
     let defs = serde_json::from_str::<Vec<LocalMachineDef>>(&json).ok();
     match defs {
@@ -127,7 +145,11 @@ fn init_local(root: &Element, raw_attr: &str, def: LocalMachineDef, cache_key: &
         let storage = web_sys::window()?.local_storage().ok()??;
         let raw = storage.get_item(k).ok()??;
         let saved = serde_json::from_str::<Value>(&raw).ok()?;
-        let state = saved.get("state")?.as_str().filter(|s| def.has_state(s))?.to_string();
+        let state = saved
+            .get("state")?
+            .as_str()
+            .filter(|s| def.has_state(s))?
+            .to_string();
         Some((state, saved.get("context").cloned().unwrap_or(Value::Null)))
     });
     let (state, context) = match persisted {
@@ -150,7 +172,13 @@ fn init_local(root: &Element, raw_attr: &str, def: LocalMachineDef, cache_key: &
     LOCAL.with(|l| {
         l.borrow_mut().insert(
             cache_key.to_string(),
-            LocalInstance { def, state, context, version: 0, storage_key },
+            LocalInstance {
+                def,
+                state,
+                context,
+                version: 0,
+                storage_key,
+            },
         )
     });
     snap
@@ -172,7 +200,7 @@ fn local_snapshot(cache_key: &str) -> Option<Snapshot> {
 thread_local! {
     /// Every machine root on the page and its cache key, for re-rendering
     /// after a list view changes (no new snapshot involved).
-    static ROOTS: RefCell<Vec<(Element, String)>> = RefCell::new(Vec::new());
+    static ROOTS: RefCell<Vec<(Element, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Re-render every root from what it already has: a list view changed.
@@ -199,7 +227,10 @@ fn local_send(cache_key: &str, event: &str, payload: Value) -> Result<Option<Sna
             .get_mut(cache_key)
             .ok_or_else(|| JsValue::from_str("foster: no local instance"))?;
         let (state, context) =
-            match inst.def.send(&inst.state, inst.context.clone(), event, payload) {
+            match inst
+                .def
+                .send(&inst.state, inst.context.clone(), event, payload)
+            {
                 Ok(next) => next,
                 Err(MachineError::InvalidTransition { .. }) => return Ok(None),
                 Err(e) => return Err(JsValue::from_str(&e.to_string())),
@@ -209,9 +240,10 @@ fn local_send(cache_key: &str, event: &str, payload: Value) -> Result<Option<Sna
         inst.version += 1;
         if let Some(key) = &inst.storage_key {
             let saved = serde_json::json!({ "state": inst.state, "context": inst.context });
-            if let (Ok(raw), Some(Ok(Some(storage)))) =
-                (serde_json::to_string(&saved), web_sys::window().map(|w| w.local_storage()))
-            {
+            if let (Ok(raw), Some(Ok(Some(storage)))) = (
+                serde_json::to_string(&saved),
+                web_sys::window().map(|w| w.local_storage()),
+            ) {
                 let _ = storage.set_item(key, &raw);
             }
         }
@@ -237,7 +269,9 @@ async fn dispatch(
     if is_local(cache_key) {
         local_send(cache_key, event, payload)
     } else {
-        send_transition(machine_id, event, payload, session_id, cache_key).await.map(Some)
+        send_transition(machine_id, event, payload, session_id, cache_key)
+            .await
+            .map(Some)
     }
 }
 
@@ -260,15 +294,19 @@ extern "C" {
 
 thread_local! {
     /// Mounted widgets: element + its module namespace.
-    static WIDGETS: RefCell<Vec<(Element, JsValue)>> = RefCell::new(Vec::new());
+    static WIDGETS: RefCell<Vec<(Element, JsValue)>> = const { RefCell::new(Vec::new()) };
     /// Last applied (state, context JSON) per machine root, for widgets that
     /// mount after their machine's first snapshot.
-    static LAST_SNAPSHOT: RefCell<Vec<(Element, String, String)>> = RefCell::new(Vec::new());
+    static LAST_SNAPSHOT: RefCell<Vec<(Element, String, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn call_update(module: &JsValue, el: &Element, state: &str, ctx_json: &str) {
-    let Ok(f) = js_sys::Reflect::get(module, &"update".into()) else { return };
-    let Some(f) = f.dyn_ref::<js_sys::Function>() else { return };
+    let Ok(f) = js_sys::Reflect::get(module, &"update".into()) else {
+        return;
+    };
+    let Some(f) = f.dyn_ref::<js_sys::Function>() else {
+        return;
+    };
     if let Err(e) = f.call3(&JsValue::NULL, el, &state.into(), &ctx_json.into()) {
         web_sys::console::error_1(&e);
     }
@@ -278,7 +316,9 @@ fn call_update(module: &JsValue, el: &Element, state: &str, ctx_json: &str) {
 fn notify_widgets(root: &Element, snap: &Snapshot) {
     // Serializing the context on every snapshot is wasted work for the
     // (common) machines that contain no widgets.
-    if !matches!(root.query_selector("[fx-widget]"), Ok(Some(_))) && !root.has_attribute("fx-widget") {
+    if !matches!(root.query_selector("[fx-widget]"), Ok(Some(_)))
+        && !root.has_attribute("fx-widget")
+    {
         return;
     }
     let ctx_json = snap.context.to_string();
@@ -288,7 +328,11 @@ fn notify_widgets(root: &Element, snap: &Snapshot) {
         l.push((root.clone(), snap.state.clone(), ctx_json.clone()));
     });
     let owned: Vec<(Element, JsValue)> = WIDGETS.with(|w| {
-        w.borrow().iter().filter(|(el, _)| owning_machine_root(el).as_ref() == Some(root)).cloned().collect()
+        w.borrow()
+            .iter()
+            .filter(|(el, _)| owning_machine_root(el).as_ref() == Some(root))
+            .cloned()
+            .collect()
     });
     for (el, module) in owned {
         call_update(&module, &el, &snap.state, &ctx_json);
@@ -296,17 +340,23 @@ fn notify_widgets(root: &Element, snap: &Snapshot) {
 }
 
 async fn load_widget(el: Element) {
-    let Some(url) = el.get_attribute("fx-widget") else { return };
+    let Some(url) = el.get_attribute("fx-widget") else {
+        return;
+    };
     let result: Result<JsValue, JsValue> = async {
         let module = JsFuture::from(fx_import(&url)).await?;
-        if let Some(init) = js_sys::Reflect::get(&module, &"default".into())?.dyn_ref::<js_sys::Function>() {
+        if let Some(init) =
+            js_sys::Reflect::get(&module, &"default".into())?.dyn_ref::<js_sys::Function>()
+        {
             let ret = init.call0(&JsValue::NULL)?;
             if let Ok(p) = ret.dyn_into::<js_sys::Promise>() {
                 JsFuture::from(p).await?;
             }
         }
         let mount = js_sys::Reflect::get(&module, &"mount".into())?;
-        let mount = mount.dyn_ref::<js_sys::Function>().ok_or_else(|| JsValue::from_str("widget has no mount()"))?;
+        let mount = mount
+            .dyn_ref::<js_sys::Function>()
+            .ok_or_else(|| JsValue::from_str("widget has no mount()"))?;
         mount.call1(&JsValue::NULL, &el)?;
         Ok(module)
     }
@@ -315,7 +365,8 @@ async fn load_widget(el: Element) {
         Ok(module) => {
             WIDGETS.with(|w| w.borrow_mut().push((el.clone(), module.clone())));
             if let Some(root) = owning_machine_root(&el) {
-                let last = LAST_SNAPSHOT.with(|l| l.borrow().iter().find(|(r, _, _)| *r == root).cloned());
+                let last =
+                    LAST_SNAPSHOT.with(|l| l.borrow().iter().find(|(r, _, _)| *r == root).cloned());
                 if let Some((_, state, ctx)) = last {
                     call_update(&module, &el, &state, &ctx);
                 }
@@ -327,13 +378,19 @@ async fn load_widget(el: Element) {
 
 /// Lazy-load every `[fx-widget]` on the page as it nears the viewport.
 fn attach_widgets(document: &Document) {
-    let Ok(list) = document.query_selector_all("[fx-widget]") else { return };
-    if list.length() == 0 { return; }
+    let Ok(list) = document.query_selector_all("[fx-widget]") else {
+        return;
+    };
+    if list.length() == 0 {
+        return;
+    }
     let cb = Closure::<dyn FnMut(js_sys::Array, web_sys::IntersectionObserver)>::new(
         move |entries: js_sys::Array, observer: web_sys::IntersectionObserver| {
             for entry in entries.iter() {
                 let entry: web_sys::IntersectionObserverEntry = entry.unchecked_into();
-                if !entry.is_intersecting() { continue; }
+                if !entry.is_intersecting() {
+                    continue;
+                }
                 let el = entry.target();
                 observer.unobserve(&el);
                 spawn_local(load_widget(el));
@@ -342,7 +399,9 @@ fn attach_widgets(document: &Document) {
     );
     let opts = web_sys::IntersectionObserverInit::new();
     opts.set_root_margin("200px");
-    let observer = web_sys::IntersectionObserver::new_with_options(cb.as_ref().unchecked_ref(), &opts).unwrap();
+    let observer =
+        web_sys::IntersectionObserver::new_with_options(cb.as_ref().unchecked_ref(), &opts)
+            .unwrap();
     for i in 0..list.length() {
         if let Some(Ok(el)) = list.item(i).map(|n| n.dyn_into::<Element>()) {
             observer.observe(&el);
@@ -404,7 +463,13 @@ async fn bootstrap() {
             save_for_templates(&root);
             let snap = init_local(&root, &raw_attr, def, &cache_key);
             apply_snapshot(&document, &root, &snap);
-            attach_triggers(document.clone(), root.clone(), machine_id, String::new(), cache_key);
+            attach_triggers(
+                document.clone(),
+                root.clone(),
+                machine_id,
+                String::new(),
+                cache_key,
+            );
             continue;
         }
 
@@ -422,11 +487,28 @@ async fn bootstrap() {
 
         ROOTS.with(|r| r.borrow_mut().push((root.clone(), cache_key.clone())));
         save_for_templates(&root);
-        url::bind(&document, &root, &machine_id, &effective_session, &cache_key);
-        attach_triggers(document.clone(), root.clone(), machine_id.clone(), effective_session.clone(), cache_key.clone());
+        url::bind(
+            &document,
+            &root,
+            &machine_id,
+            &effective_session,
+            &cache_key,
+        );
+        attach_triggers(
+            document.clone(),
+            root.clone(),
+            machine_id.clone(),
+            effective_session.clone(),
+            cache_key.clone(),
+        );
 
-
-        subs.push(Sub { key: format!("{machine_id}@{effective_session}"), root, machine_id, session_id: effective_session, cache_key });
+        subs.push(Sub {
+            key: format!("{machine_id}@{effective_session}"),
+            root,
+            machine_id,
+            session_id: effective_session,
+            cache_key,
+        });
     }
 
     attach_widgets(&document);
@@ -517,22 +599,26 @@ async fn resolve_session_id(window: &web_sys::Window, document: &Document) -> St
     }
     // No Web Locks: a per-tab suffix kept for this tab's reloads.
     let storage = window.session_storage().ok().flatten();
-    let suffix = storage.as_ref().and_then(|s| s.get_item("foster_tab").ok().flatten()).unwrap_or_else(|| {
-        let id = gen_uuid();
-        if let Some(s) = &storage {
-            let _ = s.set_item("foster_tab", &id);
-        }
-        id
-    });
+    let suffix = storage
+        .as_ref()
+        .and_then(|s| s.get_item("foster_tab").ok().flatten())
+        .unwrap_or_else(|| {
+            let id = gen_uuid();
+            if let Some(s) = &storage {
+                let _ = s.set_item("foster_tab", &id);
+            }
+            id
+        });
     format!("{base}-{suffix}")
 }
 
 fn session_param(window: &web_sys::Window) -> Option<String> {
     let search = window.location().search().ok()?;
-    search
-        .trim_start_matches('?')
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("session=").filter(|v| !v.is_empty()).map(String::from))
+    search.trim_start_matches('?').split('&').find_map(|pair| {
+        pair.strip_prefix("session=")
+            .filter(|v| !v.is_empty())
+            .map(String::from)
+    })
 }
 
 /// One ID per browser (localStorage), the base of each tab's session.
@@ -564,8 +650,9 @@ fn gen_uuid() -> String {
 /// Apply snapshot to the DOM. Returns the previous state (before this update).
 fn apply_snapshot(document: &Document, root: &Element, snap: &Snapshot) -> String {
     let prev = root.get_attribute("data-fx-state").unwrap_or_default();
-    root.set_attribute("data-fx-state",   &snap.state).unwrap();
-    root.set_attribute("data-fx-version", &snap.version.to_string()).unwrap();
+    root.set_attribute("data-fx-state", &snap.state).unwrap();
+    root.set_attribute("data-fx-version", &snap.version.to_string())
+        .unwrap();
     render(document, root, snap, true);
     prev
 }
@@ -619,7 +706,8 @@ fn attach_view_controls(document: &Document) {
 /// Guards against stale SSE pushes overwriting a more recent interactive transition.
 /// Returns the previous state if the update was applied, None otherwise.
 fn apply_snapshot_if_newer(document: &Document, root: &Element, snap: &Snapshot) -> Option<String> {
-    let current: u64 = root.get_attribute("data-fx-version")
+    let current: u64 = root
+        .get_attribute("data-fx-version")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     if snap.version >= current {
@@ -629,7 +717,6 @@ fn apply_snapshot_if_newer(document: &Document, root: &Element, snap: &Snapshot)
         None
     }
 }
-
 
 // ── attribute processors ─────────────────────────────────────────────────────
 
@@ -669,13 +756,18 @@ fn self_and_descendants(root: &Element, selector: &str) -> Vec<Element> {
 /// (`fx-field`, `item:`), applied by [`apply_fx_fields`]; walking every row
 /// of a long list on each update cost tens of ms.
 fn render_targets(root: &Element, selector: &str) -> Vec<Element> {
-    self_and_descendants(root, &format!("{selector}:not([data-fx-item]):not([data-fx-item] *)"))
+    self_and_descendants(
+        root,
+        &format!("{selector}:not([data-fx-item]):not([data-fx-item] *)"),
+    )
 }
 
 fn owning_machine_root(el: &Element) -> Option<Element> {
     let mut cur: Option<Element> = Some(el.clone());
     while let Some(c) = cur {
-        if c.has_attribute("fx-machine") { return Some(c); }
+        if c.has_attribute("fx-machine") {
+            return Some(c);
+        }
         cur = c.parent_element();
     }
     None
@@ -715,7 +807,9 @@ fn apply_fx_value(root: &Element, state: &str, ctx: &Value) {
     let els = render_targets(root, "[fx-value]");
     for el in els {
         let key = el.get_attribute("fx-value").unwrap_or_default();
-        let Some(val) = ctx_get(ctx, &key) else { continue };
+        let Some(val) = ctx_get(ctx, &key) else {
+            continue;
+        };
         let text = val_to_string(&val);
         let stamp = format!("{state}\u{1f}{text}");
         if el.get_attribute("data-fx-value-applied").as_deref() == Some(stamp.as_str()) {
@@ -767,7 +861,9 @@ fn apply_fx_bind_attr(root: &Element, state: &str, ctx: &Value) {
         let attr_val = el.get_attribute("fx-bind-attr").unwrap_or_default();
         for pair in attr_val.split_whitespace() {
             let mut parts = pair.splitn(2, '=');
-            let (Some(target), Some(source)) = (parts.next(), parts.next()) else { continue };
+            let (Some(target), Some(source)) = (parts.next(), parts.next()) else {
+                continue;
+            };
             if let Some(key) = source.strip_prefix("ctx:") {
                 set_bound(&el, target, ctx_get(ctx, key).as_ref());
             } else if let Some(target_state) = source.strip_prefix("state:") {
@@ -783,7 +879,9 @@ fn bind_item_attrs(el: &Element, item: &Value) {
     let attr_val = el.get_attribute("fx-bind-attr").unwrap_or_default();
     for pair in attr_val.split_whitespace() {
         let mut parts = pair.splitn(2, '=');
-        let (Some(target), Some(source)) = (parts.next(), parts.next()) else { continue };
+        let (Some(target), Some(source)) = (parts.next(), parts.next()) else {
+            continue;
+        };
         if let Some(field) = source.strip_prefix("item:") {
             set_bound(el, target, item.get(field));
         }
@@ -839,10 +937,10 @@ fn eval_condition(attr: &str, ctx: &Value) -> bool {
             let lhs = &ctx_get(ctx, field).unwrap_or(Value::Null);
             let rhs = &cond["value"];
             return match op {
-                "eq"  => lhs == rhs,
+                "eq" => lhs == rhs,
                 "neq" => lhs != rhs,
-                "gt"  => cmp_nums(lhs, rhs) > 0,
-                "lt"  => cmp_nums(lhs, rhs) < 0,
+                "gt" => cmp_nums(lhs, rhs) > 0,
+                "lt" => cmp_nums(lhs, rhs) < 0,
                 "gte" => cmp_nums(lhs, rhs) >= 0,
                 "lte" => cmp_nums(lhs, rhs) <= 0,
                 _ => false,
@@ -854,12 +952,12 @@ fn eval_condition(attr: &str, ctx: &Value) -> bool {
 
 fn is_truthy(val: &Value) -> bool {
     match val {
-        Value::Null        => false,
-        Value::Bool(b)     => *b,
-        Value::Number(n)   => n.as_f64().unwrap_or(0.0) != 0.0,
-        Value::String(s)   => !s.is_empty(),
-        Value::Array(a)    => !a.is_empty(),
-        Value::Object(o)   => !o.is_empty(),
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().unwrap_or(0.0) != 0.0,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
     }
 }
 
@@ -878,11 +976,7 @@ fn apply_fx_for(document: &Document, root: &Element, ctx: &Value) {
             continue;
         };
 
-
-        let array: Vec<Value> = full_array
-            .iter()
-            .cloned()
-            .collect();
+        let array: Vec<Value> = full_array.to_vec();
 
         let Some(template_html) = container.get_attribute("data-fx-template-html") else {
             continue;
@@ -917,7 +1011,9 @@ fn reconcile_rows(document: &Document, container: &Element, template_html: &str,
     while let Some(el) = child {
         child = el.next_element_sibling();
         match el.get_attribute("data-fx-key") {
-            Some(k) if !existing.contains_key(&k) => { existing.insert(k, el); }
+            Some(k) if !existing.contains_key(&k) => {
+                existing.insert(k, el);
+            }
             _ => el.remove(), // a stray (e.g. the template's own markup)
         }
     }
@@ -949,9 +1045,16 @@ fn reconcile_rows(document: &Document, container: &Element, template_html: &str,
                 let tpl = template_el.get_or_insert_with(|| {
                     let scratch = document.create_element("div").unwrap();
                     scratch.set_inner_html(template_html);
-                    scratch.first_element_child().unwrap_or_else(|| document.create_element("div").unwrap())
+                    scratch
+                        .first_element_child()
+                        .unwrap_or_else(|| document.create_element("div").unwrap())
                 });
-                let Ok(el) = tpl.clone_node_with_deep(true).map(|n| n.unchecked_into::<Element>()) else { continue };
+                let Ok(el) = tpl
+                    .clone_node_with_deep(true)
+                    .map(|n| n.unchecked_into::<Element>())
+                else {
+                    continue;
+                };
                 let _ = el.set_attribute("data-fx-item", &json);
                 let _ = el.set_attribute("data-fx-hash", &hash);
                 let _ = el.set_attribute("data-fx-key", &key);
@@ -966,7 +1069,10 @@ fn reconcile_rows(document: &Document, container: &Element, template_html: &str,
         if cursor.as_ref() == Some(&el) {
             cursor = el.next_element_sibling();
         } else {
-            let _ = container.insert_before(&el, cursor.as_ref().map(|c| c.unchecked_ref::<web_sys::Node>()));
+            let _ = container.insert_before(
+                &el,
+                cursor.as_ref().map(|c| c.unchecked_ref::<web_sys::Node>()),
+            );
         }
     }
     for el in existing.into_values() {
@@ -989,7 +1095,9 @@ fn save_for_templates(root: &Element) {
     for container in containers {
         if container.get_attribute("data-fx-template-html").is_none() {
             let html = container.inner_html();
-            container.set_attribute("data-fx-template-html", &html).unwrap();
+            container
+                .set_attribute("data-fx-template-html", &html)
+                .unwrap();
         }
     }
 }
@@ -1039,7 +1147,9 @@ thread_local! {
 }
 
 fn register_target(raw_attr: &str, t: Target) {
-    TARGETS.with(|m| { m.borrow_mut().insert(raw_attr.to_string(), t); });
+    TARGETS.with(|m| {
+        m.borrow_mut().insert(raw_attr.to_string(), t);
+    });
 }
 
 /// Fire `machine_event` from a trigger on `fx_on_el` (owned by `own`).
@@ -1049,48 +1159,96 @@ fn fire_spec(document: &Document, own: &Target, fx_on_el: &Element, machine_even
     match machine_event.split_once(':') {
         Some((attr, event)) => {
             let Some(t) = TARGETS.with(|m| m.borrow().get(attr).cloned()) else {
-                web_sys::console::error_1(&format!("foster: no [fx-machine=\"{attr}\"] for {machine_event}").into());
+                web_sys::console::error_1(
+                    &format!("foster: no [fx-machine=\"{attr}\"] for {machine_event}").into(),
+                );
                 return;
             };
-            fire(document, &t.root, fx_on_el, &t.machine_id, &t.session_id, &t.cache_key, event.to_string());
+            fire(
+                document,
+                &t.root,
+                fx_on_el,
+                &t.machine_id,
+                &t.session_id,
+                &t.cache_key,
+                event.to_string(),
+            );
         }
-        None => fire(document, &own.root, fx_on_el, &own.machine_id, &own.session_id, &own.cache_key, machine_event),
+        None => fire(
+            document,
+            &own.root,
+            fx_on_el,
+            &own.machine_id,
+            &own.session_id,
+            &own.cache_key,
+            machine_event,
+        ),
     }
 }
 
 /// Wire up everything that fires events on `root`'s machine: delegated DOM
 /// events (`fx-on="click->x"`), `fx-on="visible->x"` and `fx-on="click@outside->x"`.
-fn attach_triggers(document: Document, root: Element, machine_id: String, session_id: String, cache_key: String) {
-    let own = Target { root, machine_id, session_id, cache_key };
+fn attach_triggers(
+    document: Document,
+    root: Element,
+    machine_id: String,
+    session_id: String,
+    cache_key: String,
+) {
+    let own = Target {
+        root,
+        machine_id,
+        session_id,
+        cache_key,
+    };
     if let Some(attr) = own.root.get_attribute("fx-machine") {
         register_target(&attr, own.clone());
     }
     attach_delegating_listener(document.clone(), own.clone());
     attach_visible_triggers(document.clone(), own.clone(), "visible", None, true);
     // Reading-line band (30–40% down the viewport): scroll-spy style.
-    attach_visible_triggers(document.clone(), own.clone(), "enter", Some("-30% 0px -60% 0px"), false);
+    attach_visible_triggers(
+        document.clone(),
+        own.clone(),
+        "enter",
+        Some("-30% 0px -60% 0px"),
+        false,
+    );
     attach_outside_triggers(document.clone(), own.clone());
     attach_document_triggers(document, own);
 }
 
 /// `el`'s `fx-on` bindings — see [`foster_core::fx_on`] for the grammar.
 fn fx_on_bindings(el: &Element) -> Vec<foster_core::FxOn> {
-    el.get_attribute("fx-on").map(|a| foster_core::parse_fx_on(&a)).unwrap_or_default()
+    el.get_attribute("fx-on")
+        .map(|a| foster_core::parse_fx_on(&a))
+        .unwrap_or_default()
 }
 
 /// The event `el` binds to `trigger` (no key filter), if any.
 fn bound_event(el: &Element, trigger: &str) -> Option<String> {
-    fx_on_bindings(el).into_iter().find(|b| b.scope.is_none() && b.matches(trigger, None)).map(|b| b.event)
+    fx_on_bindings(el)
+        .into_iter()
+        .find(|b| b.scope.is_none() && b.matches(trigger, None))
+        .map(|b| b.event)
 }
 
 /// Fire `machine_event` (from `fx_on_el`'s trigger) and apply the result.
-fn fire(document: &Document, root: &Element, fx_on_el: &Element, machine_id: &str, session_id: &str, cache_key: &str, machine_event: String) {
-    let payload          = build_payload(fx_on_el, root);
-    let mid              = machine_id.to_string();
-    let sid              = session_id.to_string();
-    let ck               = cache_key.to_string();
-    let root_clone       = root.clone();
-    let doc_clone        = document.clone();
+fn fire(
+    document: &Document,
+    root: &Element,
+    fx_on_el: &Element,
+    machine_id: &str,
+    session_id: &str,
+    cache_key: &str,
+    machine_event: String,
+) {
+    let payload = build_payload(fx_on_el, root);
+    let mid = machine_id.to_string();
+    let sid = session_id.to_string();
+    let ck = cache_key.to_string();
+    let root_clone = root.clone();
+    let doc_clone = document.clone();
 
     spawn_local(async move {
         match dispatch(&mid, &machine_event, payload, &sid, &ck).await {
@@ -1113,7 +1271,9 @@ fn attach_delegating_listener(document: Document, own: Target) {
     let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
         let root = &root_for_listener;
         let Some(target) = event.target() else { return };
-        let Ok(target_el): Result<Element, _> = target.dyn_into() else { return };
+        let Ok(target_el): Result<Element, _> = target.dyn_into() else {
+            return;
+        };
 
         let kind = event.type_();
         let key = event_key(&event);
@@ -1124,7 +1284,10 @@ fn attach_delegating_listener(document: Document, own: Target) {
 
         // Nearest ancestor with a binding for this event — an input's
         // `keydown.Enter` doesn't swallow clicks meant for its row.
-        let Some((fx_on_el, machine_event)) = find_binding(&target_el, root, &kind, key.as_deref()) else { return };
+        let Some((fx_on_el, machine_event)) = find_binding(&target_el, root, &kind, key.as_deref())
+        else {
+            return;
+        };
 
         // If `fx_on_el` actually belongs to a more deeply-nested machine (its
         // nearest `[fx-machine]` ancestor isn't `root`), that machine's own
@@ -1140,7 +1303,8 @@ fn attach_delegating_listener(document: Document, own: Target) {
     // click, change (select/input blur), input (live text) and keydown
     // (`fx-on="keydown.Enter->save"`).
     for ev_type in &["click", "change", "input", "keydown"] {
-        root.add_event_listener_with_callback(ev_type, cb.as_ref().unchecked_ref()).unwrap();
+        root.add_event_listener_with_callback(ev_type, cb.as_ref().unchecked_ref())
+            .unwrap();
     }
     cb.forget();
 }
@@ -1150,18 +1314,28 @@ fn attach_delegating_listener(document: Document, own: Target) {
 ///   least 10% on screen (load a heavy embed, start an animation);
 /// - `fx-on="enter->event"` — fires every time the element enters the
 ///   reading line (30–40% down the viewport), e.g. scroll-spy.
-fn attach_visible_triggers(document: Document, own: Target, trigger: &'static str, root_margin: Option<&str>, once: bool) {
+fn attach_visible_triggers(
+    document: Document,
+    own: Target,
+    trigger: &'static str,
+    root_margin: Option<&str>,
+    once: bool,
+) {
     let els: Vec<Element> = self_and_descendants(&own.root, "[fx-on]")
         .into_iter()
         .filter(|el| bound_event(el, trigger).is_some())
         .collect();
-    if els.is_empty() { return; }
+    if els.is_empty() {
+        return;
+    }
 
     let cb = Closure::<dyn FnMut(js_sys::Array, web_sys::IntersectionObserver)>::new(
         move |entries: js_sys::Array, observer: web_sys::IntersectionObserver| {
             for entry in entries.iter() {
                 let entry: web_sys::IntersectionObserverEntry = entry.unchecked_into();
-                if !entry.is_intersecting() { continue; }
+                if !entry.is_intersecting() {
+                    continue;
+                }
                 let el = entry.target();
                 if once {
                     observer.unobserve(&el);
@@ -1177,8 +1351,12 @@ fn attach_visible_triggers(document: Document, own: Target, trigger: &'static st
         Some(m) => opts.set_root_margin(m),
         None => opts.set_threshold(&JsValue::from_f64(0.1)),
     }
-    let observer = web_sys::IntersectionObserver::new_with_options(cb.as_ref().unchecked_ref(), &opts).unwrap();
-    for el in &els { observer.observe(el); }
+    let observer =
+        web_sys::IntersectionObserver::new_with_options(cb.as_ref().unchecked_ref(), &opts)
+            .unwrap();
+    for el in &els {
+        observer.observe(el);
+    }
     cb.forget();
 }
 
@@ -1196,21 +1374,25 @@ fn attach_outside_triggers(document: Document, own: Target) {
                 .collect::<Vec<_>>()
         })
         .collect();
-    if specs.is_empty() { return; }
+    if specs.is_empty() {
+        return;
+    }
 
     let doc_for_listener = document.clone();
     let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
         let Some(target) = event.target() else { return };
-        let Ok(target_node): Result<web_sys::Node, _> = target.dyn_into() else { return };
+        let Ok(target_node): Result<web_sys::Node, _> = target.dyn_into() else {
+            return;
+        };
         for (el, dom_event, machine_event) in &specs {
             if event.type_() == *dom_event && !el.contains(Some(&target_node)) {
                 fire_spec(&doc_for_listener, &own, el, machine_event.clone());
             }
         }
     });
-    for ev_type in &["click"] {
-        document.add_event_listener_with_callback(ev_type, cb.as_ref().unchecked_ref()).unwrap();
-    }
+    document
+        .add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
+        .unwrap();
     cb.forget();
 }
 
@@ -1229,7 +1411,9 @@ fn attach_document_triggers(document: Document, own: Target) {
                 .collect::<Vec<_>>()
         })
         .collect();
-    if specs.is_empty() { return; }
+    if specs.is_empty() {
+        return;
+    }
     let mut kinds: Vec<String> = specs.iter().map(|(_, b)| b.trigger.clone()).collect();
     kinds.sort();
     kinds.dedup();
@@ -1245,13 +1429,20 @@ fn attach_document_triggers(document: Document, own: Target) {
         }
     });
     for kind in &kinds {
-        document.add_event_listener_with_callback(kind, cb.as_ref().unchecked_ref()).unwrap();
+        document
+            .add_event_listener_with_callback(kind, cb.as_ref().unchecked_ref())
+            .unwrap();
     }
     cb.forget();
 }
 
 fn typing_in_field(event: &web_sys::Event) -> bool {
-    let Some(el) = event.target().and_then(|t| t.dyn_into::<HtmlElement>().ok()) else { return false };
+    let Some(el) = event
+        .target()
+        .and_then(|t| t.dyn_into::<HtmlElement>().ok())
+    else {
+        return false;
+    };
     matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT") || el.is_content_editable()
 }
 
@@ -1277,7 +1468,9 @@ struct Sub {
 /// One stream per machine would hit the browser's 6-connections-per-host cap
 /// on HTTP/1.1 and starve every other request on the page.
 fn attach_sse(document: Document, subs: &[Sub]) {
-    if subs.is_empty() { return; }
+    if subs.is_empty() {
+        return;
+    }
     let routes: std::rc::Rc<HashMap<String, Sub>> =
         std::rc::Rc::new(subs.iter().map(|s| (s.key.clone(), s.clone())).collect());
     open_sse(document, routes, 0);
@@ -1294,7 +1487,9 @@ const SSE_RETRY_MAX_MS: i32 = 30_000;
 fn open_sse(document: Document, routes: std::rc::Rc<HashMap<String, Sub>>, failures: u32) {
     let query: Vec<&str> = routes.keys().map(String::as_str).collect();
     let url = format!("/events?subs={}", query.join(","));
-    let Ok(es) = EventSource::new(&url) else { return };
+    let Ok(es) = EventSource::new(&url) else {
+        return;
+    };
     let failures = std::rc::Rc::new(std::cell::Cell::new(failures));
     {
         let failures = failures.clone();
@@ -1314,7 +1509,10 @@ fn open_sse(document: Document, routes: std::rc::Rc<HashMap<String, Sub>>, failu
             let (document, routes) = (document.clone(), routes.clone());
             let retry = Closure::once_into_js(move || open_sse(document, routes, n + 1));
             if let Some(w) = web_sys::window() {
-                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(retry.unchecked_ref(), wait);
+                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                    retry.unchecked_ref(),
+                    wait,
+                );
             }
         });
         es.set_onerror(Some(on_error.as_ref().unchecked_ref()));
@@ -1325,21 +1523,41 @@ fn open_sse(document: Document, routes: std::rc::Rc<HashMap<String, Sub>>, failu
         let document = document.clone();
         let routes = routes.clone();
         let cb = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
-            let Some(data) = e.data().as_string() else { return };
-            let Ok(v) = serde_json::from_str::<Value>(&data) else { return };
-            let Some(sub) = v.get("sub").and_then(|s| s.as_str()).and_then(|k| routes.get(k)) else { return };
+            let Some(data) = e.data().as_string() else {
+                return;
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&data) else {
+                return;
+            };
+            let Some(sub) = v
+                .get("sub")
+                .and_then(|s| s.as_str())
+                .and_then(|k| routes.get(k))
+            else {
+                return;
+            };
             let snap = if name == "snapshot" {
-                let Ok(snap) = serde_json::from_value::<Snapshot>(v) else { return };
+                let Ok(snap) = serde_json::from_value::<Snapshot>(v) else {
+                    return;
+                };
                 store_snapshot(&sub.cache_key, &snap);
                 url::on_connect(&sub.root);
                 snap
             } else {
-                let Ok(pe) = serde_json::from_value::<ContextPatch>(v) else { return };
+                let Ok(pe) = serde_json::from_value::<ContextPatch>(v) else {
+                    return;
+                };
                 match apply_delta(&sub.cache_key, pe) {
                     Delta::Applied(snap) => snap,
                     Delta::Stale => return,
                     Delta::Gap => {
-                        let (doc, root, mid, sid, ck) = (document.clone(), sub.root.clone(), sub.machine_id.clone(), sub.session_id.clone(), sub.cache_key.clone());
+                        let (doc, root, mid, sid, ck) = (
+                            document.clone(),
+                            sub.root.clone(),
+                            sub.machine_id.clone(),
+                            sub.session_id.clone(),
+                            sub.cache_key.clone(),
+                        );
                         spawn_local(async move {
                             if let Ok(snap) = resync(&mid, &sid, &ck).await {
                                 apply_snapshot_if_newer(&doc, &root, &snap);
@@ -1359,7 +1577,8 @@ fn open_sse(document: Document, routes: std::rc::Rc<HashMap<String, Sub>>, failu
                 apply_snapshot_if_newer(&document, &sub.root, &snap);
             }
         });
-        es.add_event_listener_with_callback(name, cb.as_ref().unchecked_ref()).unwrap();
+        es.add_event_listener_with_callback(name, cb.as_ref().unchecked_ref())
+            .unwrap();
         cb.forget();
     }
 
@@ -1374,11 +1593,17 @@ fn copy_on_click(target: &Element, root: &Element, cache_key: &str) {
     let mut cur = Some(target.clone());
     let el = loop {
         let Some(c) = cur else { return };
-        if c.has_attribute("fx-copy") { break c; }
-        if c == *root { return; }
+        if c.has_attribute("fx-copy") {
+            break c;
+        }
+        if c == *root {
+            return;
+        }
         cur = c.parent_element();
     };
-    if owning_machine_root(&el).as_ref() != Some(root) { return; }
+    if owning_machine_root(&el).as_ref() != Some(root) {
+        return;
+    }
     let spec = el.get_attribute("fx-copy").unwrap_or_default();
     let value = match spec.split_once(':') {
         Some(("ctx", key)) => load_context(cache_key).get(key).cloned(),
@@ -1398,8 +1623,10 @@ fn copy_on_click(target: &Element, root: &Element, cache_key: &str) {
     // navigator.clipboard.writeText(text) — looked up dynamically, so no
     // web-sys unstable-API features are needed.
     let write = || -> Result<(), JsValue> {
-        let clipboard = js_sys::Reflect::get(&web_sys::window().unwrap().navigator(), &"clipboard".into())?;
-        let write_text: js_sys::Function = js_sys::Reflect::get(&clipboard, &"writeText".into())?.dyn_into()?;
+        let clipboard =
+            js_sys::Reflect::get(&web_sys::window().unwrap().navigator(), &"clipboard".into())?;
+        let write_text: js_sys::Function =
+            js_sys::Reflect::get(&clipboard, &"writeText".into())?.dyn_into()?;
         write_text.call1(&clipboard, &text.into())?;
         Ok(())
     };
@@ -1412,24 +1639,42 @@ fn copy_on_click(target: &Element, root: &Element, cache_key: &str) {
 /// events (`keydown.Enter`), the held modifier for mouse events
 /// (`click.shift`, `click.ctrl`, `click.meta`, `click.alt`).
 fn event_key(event: &web_sys::Event) -> Option<String> {
-    event.dyn_ref::<web_sys::KeyboardEvent>().map(|k| k.key()).or_else(|| {
-        let m = event.dyn_ref::<web_sys::MouseEvent>()?;
-        [(m.shift_key(), "shift"), (m.ctrl_key(), "ctrl"), (m.meta_key(), "meta"), (m.alt_key(), "alt")]
+    event
+        .dyn_ref::<web_sys::KeyboardEvent>()
+        .map(|k| k.key())
+        .or_else(|| {
+            let m = event.dyn_ref::<web_sys::MouseEvent>()?;
+            [
+                (m.shift_key(), "shift"),
+                (m.ctrl_key(), "ctrl"),
+                (m.meta_key(), "meta"),
+                (m.alt_key(), "alt"),
+            ]
             .into_iter()
             .find_map(|(held, name)| held.then(|| name.to_string()))
-    })
+        })
 }
 
 /// Nearest element from `el` up to `root` with an `fx-on` binding for a DOM
 /// event of type `kind` (and `key`, for keyboard events), and that binding's
 /// event.
-fn find_binding(el: &Element, root: &Element, kind: &str, key: Option<&str>) -> Option<(Element, String)> {
+fn find_binding(
+    el: &Element,
+    root: &Element,
+    kind: &str,
+    key: Option<&str>,
+) -> Option<(Element, String)> {
     let mut cur: Option<Element> = Some(el.clone());
     while let Some(c) = cur {
-        if let Some(b) = fx_on_bindings(&c).into_iter().find(|b| b.scope.is_none() && b.matches(kind, key)) {
+        if let Some(b) = fx_on_bindings(&c)
+            .into_iter()
+            .find(|b| b.scope.is_none() && b.matches(kind, key))
+        {
             return Some((c, b.event));
         }
-        if c == *root { return None; }
+        if c == *root {
+            return None;
+        }
         cur = c.parent_element();
     }
     None
@@ -1444,28 +1689,42 @@ fn build_payload(fx_on_el: &Element, root: &Element) -> Value {
     let mut from_visible: HashSet<String> = HashSet::new();
     for el in self_and_descendants(root, "[fx-collect]") {
         let key = el.get_attribute("fx-collect").unwrap_or_default();
-        let Some(val) = read_input_value(&el) else { continue };
+        let Some(val) = read_input_value(&el) else {
+            continue;
+        };
         let visible = el.get_client_rects().length() > 0;
         if !map.contains_key(&key) || (visible && !from_visible.contains(&key)) {
             map.insert(key.clone(), Value::String(val));
-            if visible { from_visible.insert(key); }
+            if visible {
+                from_visible.insert(key);
+            }
         }
     }
     // The field that fired the event (`<input fx-collect="dest"
     // fx-on="change->set_dest">` on each row of a list) supplies its own value.
-    if let (Some(key), Some(val)) = (fx_on_el.get_attribute("fx-collect"), read_input_value(fx_on_el)) {
+    if let (Some(key), Some(val)) = (
+        fx_on_el.get_attribute("fx-collect"),
+        read_input_value(fx_on_el),
+    ) {
         map.insert(key, Value::String(val));
     }
 
     if let Some(item_json) = find_item_ancestor(fx_on_el, root) {
         if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&item_json) {
-            for (k, v) in obj { map.entry(k).or_insert(v); }
+            for (k, v) in obj {
+                map.entry(k).or_insert(v);
+            }
         }
     }
 
     // A `fx-view-step` element carries the neighbouring row's item.
-    if let Some(Ok(Value::Object(obj))) = fx_on_el.get_attribute("data-fx-step-item").map(|s| serde_json::from_str::<Value>(&s)) {
-        for (k, v) in obj { map.insert(k, v); }
+    if let Some(Ok(Value::Object(obj))) = fx_on_el
+        .get_attribute("data-fx-step-item")
+        .map(|s| serde_json::from_str::<Value>(&s))
+    {
+        for (k, v) in obj {
+            map.insert(k, v);
+        }
     }
     // Inside `fx-view-payload`: that list view's selection and focused row.
     if let Some((selected, focused)) = view::payload(fx_on_el) {
@@ -1475,25 +1734,39 @@ fn build_payload(fx_on_el: &Element, root: &Element) -> Value {
 
     if let Some(payload_str) = fx_on_el.get_attribute("fx-payload") {
         if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&payload_str) {
-            for (k, v) in obj { map.insert(k, v); }
+            for (k, v) in obj {
+                map.insert(k, v);
+            }
         }
     }
 
-    if map.is_empty() { Value::Null } else { Value::Object(map) }
+    if map.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(map)
+    }
 }
 
 fn read_input_value(el: &Element) -> Option<String> {
-    if let Some(i) = el.dyn_ref::<web_sys::HtmlInputElement>()    { Some(i.value()) }
-    else if let Some(t) = el.dyn_ref::<web_sys::HtmlTextAreaElement>() { Some(t.value()) }
-    else if let Some(s) = el.dyn_ref::<web_sys::HtmlSelectElement>()   { Some(s.value()) }
-    else { None }
+    if let Some(i) = el.dyn_ref::<web_sys::HtmlInputElement>() {
+        Some(i.value())
+    } else if let Some(t) = el.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+        Some(t.value())
+    } else {
+        el.dyn_ref::<web_sys::HtmlSelectElement>()
+            .map(|s| s.value())
+    }
 }
 
 fn find_item_ancestor(el: &Element, root: &Element) -> Option<String> {
     let mut cur: Option<Element> = Some(el.clone());
     while let Some(c) = cur {
-        if let Some(json) = c.get_attribute("data-fx-item") { return Some(json); }
-        if c == *root { return None; }
+        if let Some(json) = c.get_attribute("data-fx-item") {
+            return Some(json);
+        }
+        if c == *root {
+            return None;
+        }
         cur = c.parent_element();
     }
     None
@@ -1504,7 +1777,9 @@ fn find_item_ancestor(el: &Element, root: &Element) -> Option<String> {
 async fn fetch_snapshot(machine_id: &str, session_id: &str) -> Result<Snapshot, JsValue> {
     let window = web_sys::window().unwrap();
     let url = format!("/state?machine={machine_id}&session={session_id}");
-    let resp: Response = JsFuture::from(window.fetch_with_str(&url)).await?.dyn_into()?;
+    let resp: Response = JsFuture::from(window.fetch_with_str(&url))
+        .await?
+        .dyn_into()?;
     let bytes = response_bytes(resp).await?;
     rmp_serde::from_slice::<Snapshot>(&bytes).map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -1541,9 +1816,12 @@ async fn send_transition(
     req.headers().set("content-type", "application/msgpack")?;
 
     let window = web_sys::window().unwrap();
-    let resp: Response = JsFuture::from(window.fetch_with_request(&req)).await?.dyn_into()?;
+    let resp: Response = JsFuture::from(window.fetch_with_request(&req))
+        .await?
+        .dyn_into()?;
     let bytes = response_bytes(resp).await?;
-    let pe = rmp_serde::from_slice::<ContextPatch>(&bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let pe = rmp_serde::from_slice::<ContextPatch>(&bytes)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
     match apply_delta(cache_key, pe) {
         Delta::Applied(snap) => Ok(snap),
         Delta::Stale => cached(cache_key).ok_or_else(|| JsValue::from_str("no cached snapshot")),

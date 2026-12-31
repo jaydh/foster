@@ -77,12 +77,16 @@ thread_local! {
 fn with_shown<R>(name: &str, f: impl FnOnce(Option<&Shown>) -> R) -> R {
     SHOWN.with(|s| {
         let s = s.borrow();
-        f(s.get(name).and_then(|lists| lists.values().max_by_key(|v| v.total)))
+        f(s.get(name)
+            .and_then(|lists| lists.values().max_by_key(|v| v.total)))
     })
 }
 
 fn shown_keys(name: &str) -> Vec<String> {
-    with_shown(name, |v| v.map(|v| v.rows.iter().map(|(k, _)| k.clone()).collect()).unwrap_or_default())
+    with_shown(name, |v| {
+        v.map(|v| v.rows.iter().map(|(k, _)| k.clone()).collect())
+            .unwrap_or_default()
+    })
 }
 
 fn storage() -> Option<web_sys::Storage> {
@@ -122,7 +126,9 @@ pub fn key_of(key_field: Option<&str>, item: &Value, i: usize) -> String {
 }
 
 fn truthy(v: Option<&Value>) -> bool {
-    !matches!(v, None | Some(Value::Null | Value::Bool(false))) && v != Some(&json!("")) && v != Some(&json!(0))
+    !matches!(v, None | Some(Value::Null | Value::Bool(false)))
+        && v != Some(&json!(""))
+        && v != Some(&json!(0))
 }
 
 /// Order two field values: numbers numerically, anything else as
@@ -133,9 +139,11 @@ fn compare(a: Option<&Value>, b: Option<&Value>) -> std::cmp::Ordering {
         (None | Some(Value::Null), None | Some(Value::Null)) => Equal,
         (None | Some(Value::Null), _) => Greater,
         (_, None | Some(Value::Null)) => Less,
-        (Some(Value::Number(x)), Some(Value::Number(y))) => {
-            x.as_f64().unwrap_or(0.0).partial_cmp(&y.as_f64().unwrap_or(0.0)).unwrap_or(Equal)
-        }
+        (Some(Value::Number(x)), Some(Value::Number(y))) => x
+            .as_f64()
+            .unwrap_or(0.0)
+            .partial_cmp(&y.as_f64().unwrap_or(0.0))
+            .unwrap_or(Equal),
         (Some(x), Some(y)) => text(x).to_lowercase().cmp(&text(y).to_lowercase()),
     }
 }
@@ -151,11 +159,16 @@ fn text(v: &Value) -> String {
 /// sorted), recorded for the controls and `$name` bindings. Resets the view
 /// when a `fx-view-reset` field changed.
 pub fn items(container: &Element, ctx: &Value, all: &[Value]) -> Vec<Value> {
-    let Some(name) = container.get_attribute("fx-view") else { return all.to_vec() };
+    let Some(name) = container.get_attribute("fx-view") else {
+        return all.to_vec();
+    };
     let key_field = container.get_attribute("fx-key");
 
     if let Some(fields) = container.get_attribute("fx-view-reset") {
-        let sig: Vec<String> = fields.split_whitespace().map(|f| ctx.get(f).map(text).unwrap_or_default()).collect();
+        let sig: Vec<String> = fields
+            .split_whitespace()
+            .map(|f| ctx.get(f).map(text).unwrap_or_default())
+            .collect();
         let sig = sig.join("\u{1f}");
         let st = state(&name);
         if st.reset_sig.as_deref() != Some(sig.as_str()) {
@@ -174,9 +187,16 @@ pub fn items(container: &Element, ctx: &Value, all: &[Value]) -> Vec<Value> {
 
     // Drop selected keys that aren't listed any more — judged by a list
     // that has rows (the other of a list/grid pair is empty).
-    let keys: HashSet<String> = all.iter().enumerate().map(|(i, it)| key_of(key_field.as_deref(), it, i)).collect();
+    let keys: HashSet<String> = all
+        .iter()
+        .enumerate()
+        .map(|(i, it)| key_of(key_field.as_deref(), it, i))
+        .collect();
     let st = state(&name);
-    if !all.is_empty() && (st.selected.iter().any(|k| !keys.contains(k)) || st.focus.as_ref().is_some_and(|f| !keys.contains(f))) {
+    if !all.is_empty()
+        && (st.selected.iter().any(|k| !keys.contains(k))
+            || st.focus.as_ref().is_some_and(|f| !keys.contains(f)))
+    {
         update(&name, |st| {
             st.selected.retain(|k| keys.contains(k));
             if st.focus.as_ref().is_some_and(|f| !keys.contains(f)) {
@@ -192,7 +212,12 @@ pub fn items(container: &Element, ctx: &Value, all: &[Value]) -> Vec<Value> {
         .split(',')
         .map(|f| f.trim().to_string())
         .collect();
-    let words: Vec<String> = st.filter.to_lowercase().split_whitespace().map(String::from).collect();
+    let words: Vec<String> = st
+        .filter
+        .to_lowercase()
+        .split_whitespace()
+        .map(String::from)
+        .collect();
     let mut rows: Vec<(String, Value)> = all
         .iter()
         .enumerate()
@@ -215,7 +240,11 @@ pub fn items(container: &Element, ctx: &Value, all: &[Value]) -> Vec<Value> {
         grouped.then_with(|| match &st.sort {
             Some(f) => {
                 let o = compare(a.get(f), b.get(f));
-                if st.desc { o.reverse() } else { o }
+                if st.desc {
+                    o.reverse()
+                } else {
+                    o
+                }
             }
             None => std::cmp::Ordering::Equal,
         })
@@ -223,13 +252,23 @@ pub fn items(container: &Element, ctx: &Value, all: &[Value]) -> Vec<Value> {
 
     let out = rows.iter().map(|(_, v)| v.clone()).collect();
     let list = container.get_attribute("fx-for").unwrap_or_default();
-    SHOWN.with(|s| s.borrow_mut().entry(name).or_default().insert(list, Shown { rows, total: all.len() }));
+    SHOWN.with(|s| {
+        s.borrow_mut().entry(name).or_default().insert(
+            list,
+            Shown {
+                rows,
+                total: all.len(),
+            },
+        )
+    });
     out
 }
 
 /// After a view's rows are rendered: mark them `selected` / `focused`.
 pub fn mark_rows(container: &Element) {
-    let Some(name) = container.get_attribute("fx-view") else { return };
+    let Some(name) = container.get_attribute("fx-view") else {
+        return;
+    };
     let st = state(&name);
     let selected: HashSet<&str> = st.selected.iter().map(String::as_str).collect();
     let mut child = container.first_element_child();
@@ -237,7 +276,10 @@ pub fn mark_rows(container: &Element) {
         child = el.next_element_sibling();
         let key = el.get_attribute("data-fx-key").unwrap_or_default();
         let cl = el.class_list();
-        for (class, on) in [("selected", selected.contains(key.as_str())), ("focused", st.focus.as_deref() == Some(key.as_str()))] {
+        for (class, on) in [
+            ("selected", selected.contains(key.as_str())),
+            ("focused", st.focus.as_deref() == Some(key.as_str())),
+        ] {
             if cl.contains(class) != on {
                 let _ = cl.toggle_with_force(class, on);
             }
@@ -251,7 +293,9 @@ pub fn lookup(key: &str) -> Option<Value> {
     let st = state(name);
     let (shown, total, all_selected) = with_shown(name, |v| {
         let shown = v.map_or(0, |v| v.rows.len());
-        let all = v.is_some_and(|v| !v.rows.is_empty() && v.rows.iter().all(|(k, _)| st.selected.contains(k)));
+        let all = v.is_some_and(|v| {
+            !v.rows.is_empty() && v.rows.iter().all(|(k, _)| st.selected.contains(k))
+        });
         (shown, v.map_or(0, |v| v.total), all)
     });
     Some(match field {
@@ -262,7 +306,9 @@ pub fn lookup(key: &str) -> Option<Value> {
         "filtered" => json!(shown != total),
         "filter" => json!(st.filter),
         f => match f.strip_prefix("sort_") {
-            Some(col) if st.sort.as_deref() == Some(col) => json!(if st.desc { "▼" } else { "▲" }),
+            Some(col) if st.sort.as_deref() == Some(col) => {
+                json!(if st.desc { "▼" } else { "▲" })
+            }
             Some(_) => json!(""),
             None => Value::Null,
         },
@@ -277,10 +323,23 @@ pub fn payload(el: &Element) -> Option<(Value, Value)> {
     let (selected, focused) = with_shown(&name, |v| {
         let rows = v.map(|v| v.rows.as_slice()).unwrap_or(&[]);
         // Selection in view order, then any selected rows the filter hides.
-        let mut keys: Vec<String> = rows.iter().filter(|(k, _)| st.selected.contains(k)).map(|(k, _)| k.clone()).collect();
-        let hidden: Vec<String> = st.selected.iter().filter(|k| !keys.contains(k)).cloned().collect();
+        let mut keys: Vec<String> = rows
+            .iter()
+            .filter(|(k, _)| st.selected.contains(k))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let hidden: Vec<String> = st
+            .selected
+            .iter()
+            .filter(|k| !keys.contains(k))
+            .cloned()
+            .collect();
         keys.extend(hidden);
-        let focused = st.focus.as_ref().and_then(|f| rows.iter().find(|(k, _)| k == f)).map_or(Value::Null, |(_, v)| v.clone());
+        let focused = st
+            .focus
+            .as_ref()
+            .and_then(|f| rows.iter().find(|(k, _)| k == f))
+            .map_or(Value::Null, |(_, v)| v.clone());
         (keys, focused)
     });
     Some((json!(selected), focused))
@@ -289,10 +348,20 @@ pub fn payload(el: &Element) -> Option<(Value, Value)> {
 /// Render pass for a machine root: `fx-view-step` / `fx-view-pos`
 /// elements, view filter inputs, and `fx-view-inputs`.
 pub fn render(document: &Document, root: &Element, ctx: &Value) {
-    for el in crate::render_targets(root, "[fx-view-step]").into_iter().chain(crate::render_targets(root, "[fx-view-pos]")) {
-        let spec = el.get_attribute("fx-view-step").or_else(|| el.get_attribute("fx-view-pos")).unwrap_or_default();
-        let (name, by) = spec.split_once(':').map_or((spec.as_str(), 0), |(n, b)| (n, b.parse::<i64>().unwrap_or(0)));
-        let at_ctx = el.get_attribute("fx-view-from").and_then(|f| ctx.get(&f).map(text));
+    for el in crate::render_targets(root, "[fx-view-step]")
+        .into_iter()
+        .chain(crate::render_targets(root, "[fx-view-pos]"))
+    {
+        let spec = el
+            .get_attribute("fx-view-step")
+            .or_else(|| el.get_attribute("fx-view-pos"))
+            .unwrap_or_default();
+        let (name, by) = spec.split_once(':').map_or((spec.as_str(), 0), |(n, b)| {
+            (n, b.parse::<i64>().unwrap_or(0))
+        });
+        let at_ctx = el
+            .get_attribute("fx-view-from")
+            .and_then(|f| ctx.get(&f).map(text));
         let from = STEPPED.with(|st| {
             let mut st = st.borrow_mut();
             match st.get(name) {
@@ -307,14 +376,30 @@ pub fn render(document: &Document, root: &Element, ctx: &Value) {
         let wanted = el.get_attribute("fx-view-where");
         let (pos, count, neighbour, neighbour_key) = with_shown(name, |v| {
             let rows: Vec<&(String, Value)> = v
-                .map(|v| v.rows.iter().filter(|(_, it)| wanted.as_ref().is_none_or(|w| truthy(it.get(w)))).collect())
+                .map(|v| {
+                    v.rows
+                        .iter()
+                        .filter(|(_, it)| wanted.as_ref().is_none_or(|w| truthy(it.get(w))))
+                        .collect()
+                })
                 .unwrap_or_default();
-            let at = from.as_ref().and_then(|f| rows.iter().position(|(k, _)| k == f));
-            let next = at.and_then(|i| usize::try_from(i as i64 + by).ok().filter(|_| by != 0)).and_then(|j| rows.get(j));
-            (at, rows.len(), next.map(|(_, v)| v.clone()), next.map(|(k, _)| k.clone()))
+            let at = from
+                .as_ref()
+                .and_then(|f| rows.iter().position(|(k, _)| k == f));
+            let next = at
+                .and_then(|i| usize::try_from(i as i64 + by).ok().filter(|_| by != 0))
+                .and_then(|j| rows.get(j));
+            (
+                at,
+                rows.len(),
+                next.map(|(_, v)| v.clone()),
+                next.map(|(k, _)| k.clone()),
+            )
         });
         if el.has_attribute("fx-view-pos") {
-            el.set_text_content(Some(&pos.map_or(String::new(), |i| format!("{} of {count}", i + 1))));
+            el.set_text_content(Some(
+                &pos.map_or(String::new(), |i| format!("{} of {count}", i + 1)),
+            ));
             continue;
         }
         match (neighbour, neighbour_key) {
@@ -341,7 +426,9 @@ pub fn render(document: &Document, root: &Element, ctx: &Value) {
     }
     for el in crate::render_targets(root, "[fx-view-inputs]") {
         let name = el.get_attribute("fx-view-inputs").unwrap_or_default();
-        let field = el.get_attribute("data-name").unwrap_or_else(|| "key".into());
+        let field = el
+            .get_attribute("data-name")
+            .unwrap_or_else(|| "key".into());
         el.set_inner_html("");
         for key in state(&name).selected {
             if let Ok(input) = document.create_element("input") {
@@ -357,14 +444,19 @@ pub fn render(document: &Document, root: &Element, ctx: &Value) {
 /// Handle a DOM event for the view controls; true if it changed a view
 /// (the page should re-render).
 pub fn handle(event: &web_sys::Event) -> bool {
-    let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return false };
+    let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+        return false;
+    };
     let kind = event.type_();
     let closest = |sel: &str| target.closest(sel).ok().flatten();
 
     if kind == "input" {
         if let Some(el) = closest("[fx-view-filter]") {
             let name = el.get_attribute("fx-view-filter").unwrap_or_default();
-            let value = el.dyn_ref::<HtmlInputElement>().map(|i| i.value()).unwrap_or_default();
+            let value = el
+                .dyn_ref::<HtmlInputElement>()
+                .map(|i| i.value())
+                .unwrap_or_default();
             update(&name, |st| {
                 st.filter = value;
                 st.focus = None;
@@ -374,7 +466,9 @@ pub fn handle(event: &web_sys::Event) -> bool {
         return false;
     }
     if kind == "click" {
-        let shift = event.dyn_ref::<web_sys::MouseEvent>().is_some_and(|m| m.shift_key());
+        let shift = event
+            .dyn_ref::<web_sys::MouseEvent>()
+            .is_some_and(|m| m.shift_key());
         // A step was taken (its own fx-on sends the neighbour): step on from
         // there until the context shows it.
         if let Some(el) = closest("[fx-view-step][data-fx-step-key]") {
@@ -387,7 +481,9 @@ pub fn handle(event: &web_sys::Event) -> bool {
         }
         if let Some(el) = closest("[fx-view-sort]") {
             let spec = el.get_attribute("fx-view-sort").unwrap_or_default();
-            let Some((name, field)) = spec.split_once(':') else { return false };
+            let Some((name, field)) = spec.split_once(':') else {
+                return false;
+            };
             let field = field.to_string();
             update(name, |st| {
                 if st.sort.as_deref() == Some(field.as_str()) {
@@ -401,10 +497,23 @@ pub fn handle(event: &web_sys::Event) -> bool {
         }
         if let Some(el) = closest("[fx-view-select]") {
             let name = el.get_attribute("fx-view-select").unwrap_or_default();
-            let Some(key) = el.closest("[data-fx-key]").ok().flatten().and_then(|r| r.get_attribute("data-fx-key")) else { return false };
+            let Some(key) = el
+                .closest("[data-fx-key]")
+                .ok()
+                .flatten()
+                .and_then(|r| r.get_attribute("data-fx-key"))
+            else {
+                return false;
+            };
             let order: Vec<String> = shown_keys(&name);
             update(&name, |st| {
-                let range = shift.then(|| st.anchor.as_ref().and_then(|a| order.iter().position(|k| k == a))).flatten();
+                let range = shift
+                    .then(|| {
+                        st.anchor
+                            .as_ref()
+                            .and_then(|a| order.iter().position(|k| k == a))
+                    })
+                    .flatten();
                 match (range, order.iter().position(|k| *k == key)) {
                     (Some(a), Some(b)) => {
                         for k in &order[a.min(b)..=a.max(b)] {
@@ -448,7 +557,9 @@ pub fn handle(event: &web_sys::Event) -> bool {
         return false;
     }
     if kind == "keydown" {
-        let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>().map(|k| k.key()) else { return false };
+        let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>().map(|k| k.key()) else {
+            return false;
+        };
         let by: i64 = match key.as_str() {
             "ArrowDown" => 1,
             "ArrowUp" => -1,
@@ -457,7 +568,9 @@ pub fn handle(event: &web_sys::Event) -> bool {
         if crate::typing_in_field(event) {
             return false;
         }
-        let Some(el) = closest("[fx-view-keys]") else { return false };
+        let Some(el) = closest("[fx-view-keys]") else {
+            return false;
+        };
         let name = el.get_attribute("fx-view-keys").unwrap_or_default();
         let order: Vec<String> = shown_keys(&name);
         if order.is_empty() {
@@ -465,7 +578,10 @@ pub fn handle(event: &web_sys::Event) -> bool {
         }
         event.prevent_default();
         update(&name, |st| {
-            let at = st.focus.as_ref().and_then(|f| order.iter().position(|k| k == f));
+            let at = st
+                .focus
+                .as_ref()
+                .and_then(|f| order.iter().position(|k| k == f));
             let next = match at {
                 None => 0,
                 Some(i) => (i as i64 + by).clamp(0, order.len() as i64 - 1) as usize,
@@ -479,10 +595,16 @@ pub fn handle(event: &web_sys::Event) -> bool {
 
 /// Scroll each view's focused row into view (after keyboard moves).
 pub fn reveal_focus(document: &Document) {
-    let Ok(lists) = document.query_selector_all("[fx-view]") else { return };
+    let Ok(lists) = document.query_selector_all("[fx-view]") else {
+        return;
+    };
     for i in 0..lists.length() {
-        let Some(list) = lists.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else { continue };
-        let Some(focus) = list.get_attribute("fx-view").and_then(|n| state(&n).focus) else { continue };
+        let Some(list) = lists.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+            continue;
+        };
+        let Some(focus) = list.get_attribute("fx-view").and_then(|n| state(&n).focus) else {
+            continue;
+        };
         let mut child = list.first_element_child();
         while let Some(el) = child {
             if el.get_attribute("data-fx-key").as_deref() == Some(focus.as_str()) {

@@ -1,16 +1,19 @@
 pub mod store;
 pub use store::{InMemoryPubSub, InMemoryStore, PubSub, StateStore, StoreError};
 
+use axum::extract::DefaultBodyLimit;
 use axum::{
     body::{Body, Bytes},
     extract::{ConnectInfo, Extension, Query, Request, State},
     http::{header, HeaderMap, StatusCode},
-    response::{Html, sse::{Event, KeepAlive, Sse}, IntoResponse, Response},
     middleware::{self, Next},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        Html, IntoResponse, Response,
+    },
     routing::{get, post},
     Json, Router,
 };
-use axum::extract::DefaultBodyLimit;
 use foster_core::{merge_shallow, Machine, MachineInstance, Snapshot};
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
@@ -91,19 +94,37 @@ impl<S: StateStore + Clone, P: PubSub + Clone> AppState<S, P> {
 
     /// Fire `event` on `(session, machine_id)` atomically, broadcast the result,
     /// and start the event's [effect](Foster::effect), if any.
-    async fn fire(&self, session: &str, machine_id: &str, event: &str, payload: Value) -> Result<Snapshot, String> {
-        self.fire_from(session, machine_id, event, payload).await.map(|(_, next)| next)
+    async fn fire(
+        &self,
+        session: &str,
+        machine_id: &str,
+        event: &str,
+        payload: Value,
+    ) -> Result<Snapshot, String> {
+        self.fire_from(session, machine_id, event, payload)
+            .await
+            .map(|(_, next)| next)
     }
 
     /// [`fire`](Self::fire), also returning the snapshot the transition
     /// started from (the machine's initial one for a new instance).
-    async fn fire_from(&self, session: &str, machine_id: &str, event: &str, payload: Value) -> Result<(Snapshot, Snapshot), String> {
+    async fn fire_from(
+        &self,
+        session: &str,
+        machine_id: &str,
+        event: &str,
+        payload: Value,
+    ) -> Result<(Snapshot, Snapshot), String> {
         let machine = self
             .machines
             .get(machine_id)
             .cloned()
             .ok_or_else(|| format!("machine '{machine_id}' not found"))?;
-        let effect = self.effects.get(machine_id).and_then(|m| m.get(event)).cloned();
+        let effect = self
+            .effects
+            .get(machine_id)
+            .and_then(|m| m.get(event))
+            .cloned();
         let effect_payload = effect.is_some().then(|| payload.clone());
         let shared = self.watchers.contains_key(machine_id);
         // The store rejects a write that raced another one to the same
@@ -113,7 +134,8 @@ impl<S: StateStore + Clone, P: PubSub + Clone> AppState<S, P> {
         let mut attempt = 0;
         let mut prev: Option<Snapshot> = None;
         let snap = loop {
-            let (machine, payload, event_owned) = (machine.clone(), payload.clone(), event.to_string());
+            let (machine, payload, event_owned) =
+                (machine.clone(), payload.clone(), event.to_string());
             let prev_slot = &mut prev;
             let result = self
                 .store
@@ -123,7 +145,9 @@ impl<S: StateStore + Clone, P: PubSub + Clone> AppState<S, P> {
                     if let Some(snap) = current {
                         inst.restore(snap).map_err(|e| e.to_string())?;
                     }
-                    let mut snap = inst.send(&event_owned, payload).map_err(|e| e.to_string())?;
+                    let mut snap = inst
+                        .send(&event_owned, payload)
+                        .map_err(|e| e.to_string())?;
                     // Shared machines can live on several replicas at once (each
                     // with its own in-memory store, each driven by its own feed),
                     // and a page may read /state from one replica and stream
@@ -170,7 +194,11 @@ impl<S: StateStore + Clone, P: PubSub + Clone> AppState<S, P> {
         Arc::new(move |key, machine, event, payload| {
             let app = app.clone();
             async move {
-                let key = if app.watchers.contains_key(&machine) { SHARED_SESSION.to_string() } else { key };
+                let key = if app.watchers.contains_key(&machine) {
+                    SHARED_SESSION.to_string()
+                } else {
+                    key
+                };
                 app.fire(&key, &machine, &event, payload).await
             }
             .boxed()
@@ -216,8 +244,11 @@ struct Feed {
 }
 
 type EffectFn = Arc<dyn Fn(Effect) -> BoxFuture<'static, ()> + Send + Sync>;
-type FireFn =
-    Arc<dyn Fn(String, String, String, Value) -> BoxFuture<'static, Result<Snapshot, String>> + Send + Sync>;
+type FireFn = Arc<
+    dyn Fn(String, String, String, Value) -> BoxFuture<'static, Result<Snapshot, String>>
+        + Send
+        + Sync,
+>;
 
 /// What an [effect](Foster::effect) handler gets: the transition that triggered
 /// it, and a way to send follow-up events into the same session.
@@ -248,7 +279,9 @@ const CONFLICT_RETRIES: usize = 16;
 
 /// A store's "someone else wrote first" error (in-memory or Redis).
 fn is_conflict(err: &str) -> bool {
-    err.starts_with("concurrent write") || err.contains("version_conflict") || err.contains("version conflict")
+    err.starts_with("concurrent write")
+        || err.contains("version_conflict")
+        || err.contains("version conflict")
 }
 
 impl Effect {
@@ -256,13 +289,30 @@ impl Effect {
     /// update, an error. It goes through the reducer like any transition and is
     /// pushed to the session's open pages; it can trigger its own effect.
     pub async fn send(&self, event: &str, payload: Value) -> Result<Snapshot, String> {
-        (self.fire)(self.key.clone(), self.machine.clone(), event.to_string(), payload).await
+        (self.fire)(
+            self.key.clone(),
+            self.machine.clone(),
+            event.to_string(),
+            payload,
+        )
+        .await
     }
 
     /// Send `event` to another machine in the same session (or to a
     /// `.shared()` machine).
-    pub async fn send_to(&self, machine: &str, event: &str, payload: Value) -> Result<Snapshot, String> {
-        (self.fire)(self.key.clone(), machine.to_string(), event.to_string(), payload).await
+    pub async fn send_to(
+        &self,
+        machine: &str,
+        event: &str,
+        payload: Value,
+    ) -> Result<Snapshot, String> {
+        (self.fire)(
+            self.key.clone(),
+            machine.to_string(),
+            event.to_string(),
+            payload,
+        )
+        .await
     }
 }
 
@@ -373,7 +423,10 @@ impl Foster {
         Fut: Future<Output = ()> + Send + 'static,
     {
         let handler: EffectFn = Arc::new(move |fx| handler(fx).boxed());
-        self.effects.entry(machine.into()).or_default().insert(event.into(), handler);
+        self.effects
+            .entry(machine.into())
+            .or_default()
+            .insert(event.into(), handler);
         self
     }
 
@@ -393,7 +446,11 @@ impl Foster {
     where
         St: Stream<Item = Value> + Send + 'static,
     {
-        self.feeds.push(Feed { machine: machine.into(), event: event.into(), stream: stream.boxed() });
+        self.feeds.push(Feed {
+            machine: machine.into(),
+            event: event.into(),
+            stream: stream.boxed(),
+        });
         self
     }
 
@@ -408,7 +465,13 @@ impl Foster {
         Fut: Future<Output = Value> + Send + 'static,
     {
         let handler: RequestFn = Arc::new(move |req| handler(req).boxed());
-        self.request_events.insert(machine.into(), RequestEvent { event: event.into(), handler });
+        self.request_events.insert(
+            machine.into(),
+            RequestEvent {
+                event: event.into(),
+                handler,
+            },
+        );
         self
     }
 
@@ -434,13 +497,19 @@ where
     P: PubSub + Clone + 'static,
 {
     let mut watchers = app.watchers[&feed.machine].subscribe();
-    let Feed { machine, event, mut stream } = feed;
+    let Feed {
+        machine,
+        event,
+        mut stream,
+    } = feed;
     tokio::spawn(async move {
         loop {
             if watchers.wait_for(|n| *n > 0).await.is_err() {
                 return;
             }
-            let Some(payload) = stream.next().await else { return };
+            let Some(payload) = stream.next().await else {
+                return;
+            };
             if let Err(e) = app.fire(SHARED_SESSION, &machine, &event, payload).await {
                 eprintln!("foster: feed '{machine}' -[{event}]-> failed: {e}");
             }
@@ -456,15 +525,21 @@ where
     S: StateStore + Clone + 'static,
     P: PubSub + Clone + 'static,
 {
-    let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
-    let every = ttl.min(Duration::from_secs(60)).max(Duration::from_millis(10));
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let every = ttl
+        .min(Duration::from_secs(60))
+        .max(Duration::from_millis(10));
     rt.spawn(async move {
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
             let pubsub = app.pubsub.clone();
-            let keep = move |session: &str, machine: &str| session == SHARED_SESSION || pubsub.watched(session, machine);
+            let keep = move |session: &str, machine: &str| {
+                session == SHARED_SESSION || pubsub.watched(session, machine)
+            };
             app.store.evict_idle(ttl, &keep).await;
         }
     });
@@ -515,11 +590,7 @@ pub fn router(machines: HashMap<String, Arc<Machine>>) -> Router {
 ///   POST /transition                         → MessagePack TransitionRequest → MessagePack Snapshot
 ///   GET  /events?machine=<id>&session=<sid> → SSE stream of JSON Snapshots
 ///   POST /test/state?session=<sid>           → JSON Snapshot in/out  (debug only)
-pub fn router_with<S, P>(
-    machines: HashMap<String, Arc<Machine>>,
-    store: S,
-    pubsub: P,
-) -> Router
+pub fn router_with<S, P>(machines: HashMap<String, Arc<Machine>>, store: S, pubsub: P) -> Router
 where
     S: StateStore + Clone + 'static,
     P: PubSub + Clone + 'static,
@@ -532,7 +603,14 @@ where
     S: StateStore + Clone + 'static,
     P: PubSub + Clone + 'static,
 {
-    let Foster { machines, feeds, request_events, effects, identity, session_ttl } = foster;
+    let Foster {
+        machines,
+        feeds,
+        request_events,
+        effects,
+        identity,
+        session_ttl,
+    } = foster;
     // Collect template HTML and machine metadata before machines are moved into AppState.
     // Only one machine needs `.template(...)` set — the whole page is shared, and each
     // machine below validates only its own `[fx-machine="{id}"]` subtree(s) within it.
@@ -573,16 +651,27 @@ where
 
     for feed in &feeds {
         let m = machines.get(&feed.machine).unwrap_or_else(|| {
-            panic!("feed: machine '{}' not found (or it's .local())", feed.machine)
+            panic!(
+                "feed: machine '{}' not found (or it's .local())",
+                feed.machine
+            )
         });
-        assert!(m.shared, "feed: machine '{}' must be .shared()", feed.machine);
+        assert!(
+            m.shared,
+            "feed: machine '{}' must be .shared()",
+            feed.machine
+        );
         assert!(
             m.transitions().iter().any(|(_, ev, _)| *ev == feed.event),
-            "feed: machine '{}' has no '{}' transition", feed.machine, feed.event,
+            "feed: machine '{}' has no '{}' transition",
+            feed.machine,
+            feed.event,
         );
     }
     for (id, events) in &effects {
-        let m = machines.get(id).unwrap_or_else(|| panic!("effect: machine '{id}' not found (or it's .local())"));
+        let m = machines
+            .get(id)
+            .unwrap_or_else(|| panic!("effect: machine '{id}' not found (or it's .local())"));
         for event in events.keys() {
             assert!(
                 m.transitions().iter().any(|(_, ev, _)| ev == event),
@@ -591,10 +680,13 @@ where
         }
     }
     for (id, re) in &request_events {
-        let m = machines.get(id).unwrap_or_else(|| panic!("request_event: machine '{id}' not found"));
+        let m = machines
+            .get(id)
+            .unwrap_or_else(|| panic!("request_event: machine '{id}' not found"));
         assert!(
             m.transitions().iter().any(|(_, ev, _)| *ev == re.event),
-            "request_event: machine '{id}' has no '{}' transition", re.event,
+            "request_event: machine '{id}' has no '{}' transition",
+            re.event,
         );
     }
 
@@ -660,7 +752,10 @@ where
 async fn require_identity(identify: IdentityFn, mut req: Request, next: Next) -> Response {
     let info = RequestInfo {
         headers: req.headers().clone(),
-        remote_addr: req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0),
+        remote_addr: req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0),
         identity: None,
     };
     match identify(&info) {
@@ -699,7 +794,11 @@ struct MachineQuery {
 
 impl MachineQuery {
     fn session_id(&self) -> &str {
-        if self.session.is_empty() { "default" } else { &self.session }
+        if self.session.is_empty() {
+            "default"
+        } else {
+            &self.session
+        }
     }
 }
 
@@ -711,7 +810,11 @@ struct SessionQuery {
 
 impl SessionQuery {
     fn session_id(&self) -> &str {
-        if self.session.is_empty() { "default" } else { &self.session }
+        if self.session.is_empty() {
+            "default"
+        } else {
+            &self.session
+        }
     }
 }
 
@@ -746,7 +849,10 @@ where
     P: PubSub + Clone,
 {
     let Some(machine) = app.machines.get(&q.machine).cloned() else {
-        return msgpack_err(StatusCode::NOT_FOUND, format!("machine '{}' not found", q.machine));
+        return msgpack_err(
+            StatusCode::NOT_FOUND,
+            format!("machine '{}' not found", q.machine),
+        );
     };
     let who = who.map(|Extension(w)| w);
     let session = app.session(&q.machine, q.session_id(), who.as_ref());
@@ -755,7 +861,12 @@ where
     // Request events refresh on every load — see `Foster::request_event`.
     if let Some(re) = app.request_events.get(&q.machine).cloned() {
         let identity = who.map(|Identity(id)| id);
-        let payload = (re.handler)(RequestInfo { headers, remote_addr: connect.map(|Extension(ConnectInfo(a))| a), identity }).await;
+        let payload = (re.handler)(RequestInfo {
+            headers,
+            remote_addr: connect.map(|Extension(ConnectInfo(a))| a),
+            identity,
+        })
+        .await;
         return match app.fire(session, &q.machine, &re.event, payload).await {
             Ok(snap) => msgpack(&snap),
             Err(e) => msgpack_err(StatusCode::BAD_REQUEST, e),
@@ -786,21 +897,41 @@ where
         Err(e) => return msgpack_err(StatusCode::BAD_REQUEST, e.to_string()),
     };
 
-    let requested = if req.session.is_empty() { "default" } else { req.session.as_str() };
+    let requested = if req.session.is_empty() {
+        "default"
+    } else {
+        req.session.as_str()
+    };
     if !app.machines.contains_key(&req.machine) {
-        return msgpack_err(StatusCode::NOT_FOUND, format!("machine '{}' not found", req.machine));
+        return msgpack_err(
+            StatusCode::NOT_FOUND,
+            format!("machine '{}' not found", req.machine),
+        );
     }
     let who = who.map(|Extension(w)| w);
     let session = app.session(&req.machine, requested, who.as_ref());
 
     let mut payload = req.payload;
-    if let Some(re) = app.request_events.get(&req.machine).filter(|re| re.event == req.event).cloned() {
+    if let Some(re) = app
+        .request_events
+        .get(&req.machine)
+        .filter(|re| re.event == req.event)
+        .cloned()
+    {
         let identity = who.map(|Identity(id)| id);
-        let extra = (re.handler)(RequestInfo { headers, remote_addr: connect.map(|Extension(ConnectInfo(a))| a), identity }).await;
+        let extra = (re.handler)(RequestInfo {
+            headers,
+            remote_addr: connect.map(|Extension(ConnectInfo(a))| a),
+            identity,
+        })
+        .await;
         payload = merge_shallow(payload, extra);
     }
 
-    match app.fire_from(&session, &req.machine, &req.event, payload).await {
+    match app
+        .fire_from(&session, &req.machine, &req.event, payload)
+        .await
+    {
         Ok((prev, snap)) if req.reply == "patch" => msgpack(&ContextPatch::between(&prev, &snap)),
         Ok((_, snap)) => msgpack(&snap),
         Err(e) => msgpack_err(StatusCode::BAD_REQUEST, e),
@@ -867,14 +998,27 @@ where
             .split(',')
             .filter_map(|sub| {
                 let (m, sid) = sub.split_once('@')?;
-                Some((m.to_string(), if sid.is_empty() { "default".into() } else { sid.to_string() }))
+                Some((
+                    m.to_string(),
+                    if sid.is_empty() {
+                        "default".into()
+                    } else {
+                        sid.to_string()
+                    },
+                ))
             })
             .collect(),
         (None, Some(m)) => {
-            let sid = if q.session.is_empty() { "default".to_string() } else { q.session.clone() };
+            let sid = if q.session.is_empty() {
+                "default".to_string()
+            } else {
+                q.session.clone()
+            };
             vec![(m.clone(), sid)]
         }
-        (None, None) => return (StatusCode::BAD_REQUEST, "machine or subs required").into_response(),
+        (None, None) => {
+            return (StatusCode::BAD_REQUEST, "machine or subs required").into_response()
+        }
     };
 
     let mut guards = Vec::new();
@@ -921,7 +1065,10 @@ where
         let _keep_alive = &guards;
         let (name, mut data) = match prev.get(&sub) {
             None => ("snapshot", serde_json::to_value(&snap).unwrap_or_default()),
-            Some(p) => ("patch", serde_json::to_value(ContextPatch::between(p, &snap)).unwrap_or_default()),
+            Some(p) => (
+                "patch",
+                serde_json::to_value(ContextPatch::between(p, &snap)).unwrap_or_default(),
+            ),
         };
         data["sub"] = Value::String(sub.clone());
         prev.insert(sub, snap);
@@ -930,7 +1077,9 @@ where
             .json_data(&data)
             .map_err(std::io::Error::other)
     });
-    Sse::new(sse_stream).keep_alive(KeepAlive::default()).into_response()
+    Sse::new(sse_stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 /// Debug: return the snapshot history ring buffer for a `(session, machine)` pair.
@@ -946,9 +1095,23 @@ where
     P: PubSub + Clone,
 {
     if !app.test_mode {
-        return (StatusCode::FORBIDDEN, "debug endpoints are disabled in production; set FOSTER_TEST_MODE=1 to enable").into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            "debug endpoints are disabled in production; set FOSTER_TEST_MODE=1 to enable",
+        )
+            .into_response();
     }
-    let history = app.store.history(&app.session(&q.machine, q.session_id(), who.as_ref().map(|Extension(w)| w)), &q.machine).await;
+    let history = app
+        .store
+        .history(
+            &app.session(
+                &q.machine,
+                q.session_id(),
+                who.as_ref().map(|Extension(w)| w),
+            ),
+            &q.machine,
+        )
+        .await;
     Json(history).into_response()
 }
 
@@ -972,23 +1135,39 @@ where
     P: PubSub + Clone,
 {
     if !app.test_mode {
-        return Err((StatusCode::FORBIDDEN, "test endpoints are disabled in production; set FOSTER_TEST_MODE=1 to enable".to_string()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "test endpoints are disabled in production; set FOSTER_TEST_MODE=1 to enable"
+                .to_string(),
+        ));
     }
 
     let machine_id = snap.machine_id.clone();
-    let session_id = app.session(&machine_id, q.session_id(), who.as_ref().map(|Extension(w)| w));
+    let session_id = app.session(
+        &machine_id,
+        q.session_id(),
+        who.as_ref().map(|Extension(w)| w),
+    );
 
     let Some(machine) = app.machines.get(&machine_id).cloned() else {
-        return Err((StatusCode::NOT_FOUND, format!("machine '{machine_id}' not found")));
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("machine '{machine_id}' not found"),
+        ));
     };
 
     let mut inst = MachineInstance::new(machine);
-    inst.restore(snap.clone()).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    inst.restore(snap.clone())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     let restored = inst.snapshot();
 
-    app.store.store(&session_id, &machine_id, &restored).await
+    app.store
+        .store(&session_id, &machine_id, &restored)
+        .await
         .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
-    app.pubsub.publish(&session_id, &machine_id, restored.clone()).await;
+    app.pubsub
+        .publish(&session_id, &machine_id, restored.clone())
+        .await;
 
     Ok(Json(restored))
 }
@@ -1058,7 +1237,10 @@ mod tests {
     }
 
     async fn get(app: Router, uri: &str) -> (StatusCode, String) {
-        let resp = app.oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+        let resp = app
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
         let status = resp.status();
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         (status, String::from_utf8_lossy(&bytes).into_owned())
@@ -1073,16 +1255,31 @@ mod tests {
     }
 
     async fn state_of(app: &Router, uri: &str) -> Snapshot {
-        let resp = app.clone().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         rmp_serde::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
     }
 
     async fn transition(app: &Router, machine: &str, event: &str, session: &str) -> Snapshot {
-        let body = rmp_serde::to_vec_named(&json!({"machine": machine, "event": event, "payload": null, "session": session})).unwrap();
-        let resp = app.clone()
-            .oneshot(Request::builder().method("POST").uri("/transition").body(Body::from(body)).unwrap())
-            .await.unwrap();
+        let body = rmp_serde::to_vec_named(
+            &json!({"machine": machine, "event": event, "payload": null, "session": session}),
+        )
+        .unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/transition")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         rmp_serde::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
     }
@@ -1100,14 +1297,31 @@ mod tests {
             .router();
         transition(&app, "counter", "inc", "gone").await;
         transition(&app, "counter", "inc", "open").await;
-        let _sse = app.clone()
-            .oneshot(Request::builder().uri("/events?machine=counter&session=open").body(Body::empty()).unwrap())
-            .await.unwrap();
+        let _sse = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/events?machine=counter&session=open")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(250)).await;
         // The unwatched session starts over; the one with a page open is kept.
         // (Its page's stream, had it one, would be sent the initial snapshot.)
-        assert_eq!(state_of(&app, "/state?machine=counter&session=gone").await.context["n"], 0);
-        assert_eq!(state_of(&app, "/state?machine=counter&session=open").await.context["n"], 1);
+        assert_eq!(
+            state_of(&app, "/state?machine=counter&session=gone")
+                .await
+                .context["n"],
+            0
+        );
+        assert_eq!(
+            state_of(&app, "/state?machine=counter&session=open")
+                .await
+                .context["n"],
+            1
+        );
     }
 
     #[tokio::test]
@@ -1122,15 +1336,36 @@ mod tests {
         let post = |reply: &'static str| {
             let app = app.clone();
             async move {
-                let body = rmp_serde::to_vec_named(&json!({"machine": "counter", "event": "inc", "session": "p", "reply": reply})).unwrap();
-                let resp = app.oneshot(Request::builder().method("POST").uri("/transition").body(Body::from(body)).unwrap()).await.unwrap();
-                rmp_serde::from_slice::<Value>(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
+                let body = rmp_serde::to_vec_named(
+                    &json!({"machine": "counter", "event": "inc", "session": "p", "reply": reply}),
+                )
+                .unwrap();
+                let resp = app
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/transition")
+                            .body(Body::from(body))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                rmp_serde::from_slice::<Value>(
+                    &resp.into_body().collect().await.unwrap().to_bytes(),
+                )
+                .unwrap()
             }
         };
         // First event on a new instance: the patch is from the initial snapshot.
         let first = post("patch").await;
-        assert_eq!((first["base"].as_u64(), first["version"].as_u64()), (Some(0), Some(1)));
-        assert_eq!(first["patch"], json!([{ "op": "replace", "path": "/n", "value": 1 }]));
+        assert_eq!(
+            (first["base"].as_u64(), first["version"].as_u64()),
+            (Some(0), Some(1))
+        );
+        assert_eq!(
+            first["patch"],
+            json!([{ "op": "replace", "path": "/n", "value": 1 }])
+        );
         // Each patch starts where the last one ended.
         let second = post("patch").await;
         assert_eq!(second["base"], first["version"]);
@@ -1143,15 +1378,31 @@ mod tests {
 
     #[tokio::test]
     async fn events_start_with_a_snapshot_even_for_a_new_session() {
-        let counter = MachineBuilder::new("counter", "idle", json!({ "n": 0 })).pass("idle", "noop", "idle").build();
+        let counter = MachineBuilder::new("counter", "idle", json!({ "n": 0 }))
+            .pass("idle", "noop", "idle")
+            .build();
         let app = router(HashMap::from([("counter".to_string(), counter)]));
-        let resp = app.clone()
-            .oneshot(Request::builder().uri("/events?machine=counter&session=brand-new").body(Body::empty()).unwrap())
-            .await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/events?machine=counter&session=brand-new")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         let mut body = resp.into_body();
-        let frame = tokio::time::timeout(Duration::from_secs(2), body.frame()).await.unwrap().unwrap().unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
-        assert!(text.contains("event: snapshot") && text.contains(r#""state":"idle""#), "{text}");
+        assert!(
+            text.contains("event: snapshot") && text.contains(r#""state":"idle""#),
+            "{text}"
+        );
     }
 
     /// Concurrent events on one instance (two effects reporting at once)
@@ -1174,23 +1425,43 @@ mod tests {
         for t in futures_util::future::join_all(sends).await {
             t.unwrap();
         }
-        assert_eq!(state_of(&app, "/state?machine=counter&session=s").await.context["n"], 12);
+        assert_eq!(
+            state_of(&app, "/state?machine=counter&session=s")
+                .await
+                .context["n"],
+            12
+        );
     }
 
     #[tokio::test]
     async fn shared_machine_is_one_instance_for_all_sessions() {
-        let app = router(HashMap::from([("live".to_string(), live().shared().build())]));
+        let app = router(HashMap::from([(
+            "live".to_string(),
+            live().shared().build(),
+        )]));
         transition(&app, "live", "tick", "alice").await;
-        assert_eq!(state_of(&app, "/state?machine=live&session=bob").await.state, "live");
+        assert_eq!(
+            state_of(&app, "/state?machine=live&session=bob")
+                .await
+                .state,
+            "live"
+        );
     }
 
     #[tokio::test]
     async fn feed_runs_only_while_watched() {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
-        let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) });
-        let app = Foster::new(HashMap::from([("live".to_string(), live().shared().build())]))
-            .feed("live", "tick", stream)
-            .router();
+        let stream =
+            futures_util::stream::unfold(
+                rx,
+                |mut rx| async move { rx.recv().await.map(|v| (v, rx)) },
+            );
+        let app = Foster::new(HashMap::from([(
+            "live".to_string(),
+            live().shared().build(),
+        )]))
+        .feed("live", "tick", stream)
+        .router();
 
         tx.send(json!({"n": 1})).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1198,12 +1469,22 @@ mod tests {
         assert_eq!(state_of(&app, "/state?machine=live").await.state, "waiting");
 
         // Open an /events stream (held by `_sse`) — the feed wakes up.
-        let _sse = app.clone()
-            .oneshot(Request::builder().uri("/events?machine=live&session=x").body(Body::empty()).unwrap())
-            .await.unwrap();
+        let _sse = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/events?machine=live&session=x")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let snap = state_of(&app, "/state?machine=live&session=anyone").await;
-        assert_eq!((snap.state.as_str(), snap.context["n"].as_i64()), ("live", Some(1)));
+        assert_eq!(
+            (snap.state.as_str(), snap.context["n"].as_i64()),
+            ("live", Some(1))
+        );
     }
 
     #[tokio::test]
@@ -1211,7 +1492,10 @@ mod tests {
         // Two independent routers stand in for two replicas: one has seen
         // many more updates than the other, yet its versions must not leave
         // the other's (newer) updates looking stale.
-        let busy = router(HashMap::from([("live".to_string(), live().shared().build())]));
+        let busy = router(HashMap::from([(
+            "live".to_string(),
+            live().shared().build(),
+        )]));
         for _ in 0..50 {
             transition(&busy, "live", "tick", "a").await;
         }
@@ -1219,9 +1503,15 @@ mod tests {
         // Each update adds at most 2 on top of the clock, so a burst can run a
         // few ms ahead of wall time; a real feed ticks far slower than that.
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        let quiet = router(HashMap::from([("live".to_string(), live().shared().build())]));
+        let quiet = router(HashMap::from([(
+            "live".to_string(),
+            live().shared().build(),
+        )]));
         let quiet_v = transition(&quiet, "live", "tick", "b").await.version;
-        assert!(quiet_v > busy_v, "later update on another replica ({quiet_v}) must beat {busy_v}");
+        assert!(
+            quiet_v > busy_v,
+            "later update on another replica ({quiet_v}) must beat {busy_v}"
+        );
     }
 
     #[test]
@@ -1235,9 +1525,12 @@ mod tests {
     #[test]
     #[should_panic(expected = "has no 'nope' transition")]
     fn feed_requires_known_event() {
-        let _ = Foster::new(HashMap::from([("live".to_string(), live().shared().build())]))
-            .feed("live", "nope", futures_util::stream::empty())
-            .router();
+        let _ = Foster::new(HashMap::from([(
+            "live".to_string(),
+            live().shared().build(),
+        )]))
+        .feed("live", "nope", futures_util::stream::empty())
+        .router();
     }
 
     #[tokio::test]
@@ -1247,9 +1540,16 @@ mod tests {
             ("live".to_string(), live().shared().build()),
         ]);
         let app = router(machines);
-        let resp = app.clone()
-            .oneshot(Request::builder().uri("/events?subs=counter@s1,live@s1,nope@s1").body(Body::empty()).unwrap())
-            .await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/events?subs=counter@s1,live@s1,nope@s1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let mut body = resp.into_body();
 
@@ -1259,8 +1559,13 @@ mod tests {
         let mut text = String::new();
         while !(text.contains(r#""sub":"live@s1""#) && text.contains(r#""sub":"counter@s1""#)) {
             let frame = tokio::time::timeout(std::time::Duration::from_secs(2), body.frame())
-                .await.expect("event within 2s").unwrap().unwrap();
-            if let Some(data) = frame.data_ref() { text.push_str(&String::from_utf8_lossy(data)); }
+                .await
+                .expect("event within 2s")
+                .unwrap()
+                .unwrap();
+            if let Some(data) = frame.data_ref() {
+                text.push_str(&String::from_utf8_lossy(data));
+            }
         }
         assert!(text.contains("event: snapshot"));
     }
@@ -1272,7 +1577,12 @@ mod tests {
             .build();
         Foster::new(HashMap::from([("trace".to_string(), m)]))
             .request_event("trace", "trace", |req: RequestInfo| async move {
-                let ua = req.headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                let ua = req
+                    .headers
+                    .get("user-agent")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
                 json!({ "ua": ua })
             })
             .router()
@@ -1281,10 +1591,41 @@ mod tests {
     #[tokio::test]
     async fn request_event_fires_on_every_state_load() {
         let app = traced();
-        let req = || Request::builder().uri("/state?machine=trace&session=s").header("user-agent", "probe/1").body(Body::empty()).unwrap();
-        let first: Snapshot = rmp_serde::from_slice(&app.clone().oneshot(req()).await.unwrap().into_body().collect().await.unwrap().to_bytes()).unwrap();
-        assert_eq!((first.state.as_str(), first.context["ua"].as_str()), ("traced", Some("probe/1")));
-        let second: Snapshot = rmp_serde::from_slice(&app.clone().oneshot(req()).await.unwrap().into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let req = || {
+            Request::builder()
+                .uri("/state?machine=trace&session=s")
+                .header("user-agent", "probe/1")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let first: Snapshot = rmp_serde::from_slice(
+            &app.clone()
+                .oneshot(req())
+                .await
+                .unwrap()
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            (first.state.as_str(), first.context["ua"].as_str()),
+            ("traced", Some("probe/1"))
+        );
+        let second: Snapshot = rmp_serde::from_slice(
+            &app.clone()
+                .oneshot(req())
+                .await
+                .unwrap()
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes(),
+        )
+        .unwrap();
         assert!(second.version > first.version, "fresh trace on each load");
     }
 
@@ -1293,20 +1634,49 @@ mod tests {
         // /state ran on another replica, so this one has no instance: the
         // stream must not send a blank one that would wipe the page's.
         let app = traced();
-        let resp = app.clone()
-            .oneshot(Request::builder().uri("/events?subs=trace@s").body(Body::empty()).unwrap())
-            .await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/events?subs=trace@s")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         let mut body = resp.into_body();
         let frame = tokio::time::timeout(std::time::Duration::from_millis(300), body.frame()).await;
-        assert!(frame.is_err(), "no snapshot for an unstored request-event machine");
+        assert!(
+            frame.is_err(),
+            "no snapshot for an unstored request-event machine"
+        );
 
         // Once traced here, a (re)connecting stream gets the stored one.
-        app.clone().oneshot(Request::builder().uri("/state?machine=trace&session=s").body(Body::empty()).unwrap()).await.unwrap();
-        let resp = app.clone()
-            .oneshot(Request::builder().uri("/events?subs=trace@s").body(Body::empty()).unwrap())
-            .await.unwrap();
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), resp.into_body().frame())
-            .await.expect("snapshot within 2s").unwrap().unwrap();
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/state?machine=trace&session=s")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/events?subs=trace@s")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let frame =
+            tokio::time::timeout(std::time::Duration::from_secs(2), resp.into_body().frame())
+                .await
+                .expect("snapshot within 2s")
+                .unwrap()
+                .unwrap();
         let text = String::from_utf8_lossy(frame.data_ref().unwrap()).to_string();
         assert!(text.contains(r#""state":"traced""#), "{text}");
     }
@@ -1314,11 +1684,24 @@ mod tests {
     #[tokio::test]
     async fn request_event_payload_merged_into_client_event() {
         let app = traced();
-        let body = rmp_serde::to_vec_named(&json!({"machine": "trace", "event": "trace", "payload": {"keep": 1}, "session": "s"})).unwrap();
-        let resp = app.clone()
-            .oneshot(Request::builder().method("POST").uri("/transition").header("user-agent", "btn/2").body(Body::from(body)).unwrap())
-            .await.unwrap();
-        let snap: Snapshot = rmp_serde::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let body = rmp_serde::to_vec_named(
+            &json!({"machine": "trace", "event": "trace", "payload": {"keep": 1}, "session": "s"}),
+        )
+        .unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/transition")
+                    .header("user-agent", "btn/2")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let snap: Snapshot =
+            rmp_serde::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(*snap.context, json!({"keep": 1, "ua": "btn/2"}));
     }
 
@@ -1330,11 +1713,28 @@ mod tests {
             .merge("loading", "loaded", "ready")
     }
 
-    async fn send(app: &Router, machine: &str, event: &str, session: &str, payload: Value) -> Snapshot {
-        let body = rmp_serde::to_vec_named(&json!({"machine": machine, "event": event, "payload": payload, "session": session})).unwrap();
-        let resp = app.clone()
-            .oneshot(Request::builder().method("POST").uri("/transition").body(Body::from(body)).unwrap())
-            .await.unwrap();
+    async fn send(
+        app: &Router,
+        machine: &str,
+        event: &str,
+        session: &str,
+        payload: Value,
+    ) -> Snapshot {
+        let body = rmp_serde::to_vec_named(
+            &json!({"machine": machine, "event": event, "payload": payload, "session": session}),
+        )
+        .unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/transition")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         rmp_serde::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
     }
@@ -1344,7 +1744,9 @@ mod tests {
         let uri = format!("/state?machine={machine}&session={session}");
         for _ in 0..200 {
             let snap = state_of(app, &uri).await;
-            if snap.state == state { return snap; }
+            if snap.state == state {
+                return snap;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         panic!("{machine}@{session} never reached '{state}'");
@@ -1356,15 +1758,23 @@ mod tests {
             .effect("dir", "open", |fx: Effect| async move {
                 assert_eq!(fx.snapshot.state, "loading");
                 let path = fx.payload["path"].as_str().unwrap_or("").to_string();
-                fx.send("loaded", json!({ "entries": [format!("{path}/a.txt")] })).await.unwrap();
+                fx.send("loaded", json!({ "entries": [format!("{path}/a.txt")] }))
+                    .await
+                    .unwrap();
             })
             .router();
         let snap = send(&app, "dir", "open", "alice", json!({ "path": "/docs" })).await;
-        assert_eq!(snap.state, "loading", "the response is the triggering transition");
+        assert_eq!(
+            snap.state, "loading",
+            "the response is the triggering transition"
+        );
         let done = eventually(&app, "dir", "alice", "ready").await;
         assert_eq!(done.context["entries"], json!(["/docs/a.txt"]));
         // Other sessions are untouched.
-        assert_eq!(state_of(&app, "/state?machine=dir&session=bob").await.state, "idle");
+        assert_eq!(
+            state_of(&app, "/state?machine=dir&session=bob").await.state,
+            "idle"
+        );
     }
 
     #[tokio::test]
@@ -1374,7 +1784,9 @@ mod tests {
             ("live".to_string(), live().shared().build()),
         ]))
         .effect("dir", "open", |fx: Effect| async move {
-            fx.send_to("live", "tick", json!({ "opened_by": fx.session })).await.unwrap();
+            fx.send_to("live", "tick", json!({ "opened_by": fx.session }))
+                .await
+                .unwrap();
         })
         .router();
         send(&app, "dir", "open", "alice", json!({})).await;
@@ -1403,42 +1815,83 @@ mod tests {
         // A result that lands before the page's stream connects isn't lost.
         let app = router(HashMap::from([("dir".to_string(), dir().build())]));
         send(&app, "dir", "open", "s", json!({ "path": "/x" })).await;
-        let resp = app.clone()
-            .oneshot(Request::builder().uri("/events?subs=dir@s").body(Body::empty()).unwrap())
-            .await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/events?subs=dir@s")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         let mut body = resp.into_body();
         let frame = tokio::time::timeout(std::time::Duration::from_secs(2), body.frame())
-            .await.expect("snapshot without any new transition").unwrap().unwrap();
+            .await
+            .expect("snapshot without any new transition")
+            .unwrap()
+            .unwrap();
         let text = String::from_utf8_lossy(frame.data_ref().unwrap()).into_owned();
-        assert!(text.contains("event: snapshot") && text.contains(r#""state":"loading""#), "{text}");
+        assert!(
+            text.contains("event: snapshot") && text.contains(r#""state":"loading""#),
+            "{text}"
+        );
     }
 
     // ── identity ───────────────────────────────────────────────────────────────
 
     /// `x-user` header = the user; a template so `GET /` exists.
     fn authed(machines: HashMap<String, Arc<Machine>>) -> Foster {
-        Foster::new(machines)
-            .identity(|req: &RequestInfo| req.headers.get("x-user")?.to_str().ok().map(str::to_string))
+        Foster::new(machines).identity(|req: &RequestInfo| {
+            req.headers.get("x-user")?.to_str().ok().map(str::to_string)
+        })
     }
 
     fn page_dir() -> MachineBuilder {
         dir().template(r#"<div fx-machine="dir"><button fx-on="click->open">o</button></div>"#)
     }
 
-    async fn send_as(app: &Router, user: &str, machine: &str, event: &str, session: &str, payload: Value) -> (StatusCode, Option<Snapshot>) {
-        let body = rmp_serde::to_vec_named(&json!({"machine": machine, "event": event, "payload": payload, "session": session})).unwrap();
+    async fn send_as(
+        app: &Router,
+        user: &str,
+        machine: &str,
+        event: &str,
+        session: &str,
+        payload: Value,
+    ) -> (StatusCode, Option<Snapshot>) {
+        let body = rmp_serde::to_vec_named(
+            &json!({"machine": machine, "event": event, "payload": payload, "session": session}),
+        )
+        .unwrap();
         let mut req = Request::builder().method("POST").uri("/transition");
-        if !user.is_empty() { req = req.header("x-user", user); }
-        let resp = app.clone().oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+        if !user.is_empty() {
+            req = req.header("x-user", user);
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
         let status = resp.status();
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        (status, (status == StatusCode::OK).then(|| rmp_serde::from_slice(&bytes).unwrap()))
+        (
+            status,
+            (status == StatusCode::OK).then(|| rmp_serde::from_slice(&bytes).unwrap()),
+        )
     }
 
     async fn state_as(app: &Router, user: &str, uri: &str) -> Snapshot {
-        let resp = app.clone()
-            .oneshot(Request::builder().uri(uri).header("x-user", user).body(Body::empty()).unwrap())
-            .await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header("x-user", user)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         rmp_serde::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
     }
@@ -1452,9 +1905,17 @@ mod tests {
         }
         let (status, _) = send_as(&app, "", "dir", "open", "s", json!({})).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let resp = app.clone()
-            .oneshot(Request::builder().uri("/").header("x-user", "alice").body(Body::empty()).unwrap())
-            .await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header("x-user", "alice")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
@@ -1462,10 +1923,28 @@ mod tests {
     async fn identity_scopes_sessions_per_user() {
         let app = authed(HashMap::from([("dir".to_string(), dir().build())])).router();
         // Same session ID, different users: separate instances.
-        let (_, snap) = send_as(&app, "alice", "dir", "open", "shared-id", json!({ "path": "/a" })).await;
+        let (_, snap) = send_as(
+            &app,
+            "alice",
+            "dir",
+            "open",
+            "shared-id",
+            json!({ "path": "/a" }),
+        )
+        .await;
         assert_eq!(snap.unwrap().state, "loading");
-        assert_eq!(state_as(&app, "mallory", "/state?machine=dir&session=shared-id").await.state, "idle");
-        assert_eq!(state_as(&app, "alice", "/state?machine=dir&session=shared-id").await.state, "loading");
+        assert_eq!(
+            state_as(&app, "mallory", "/state?machine=dir&session=shared-id")
+                .await
+                .state,
+            "idle"
+        );
+        assert_eq!(
+            state_as(&app, "alice", "/state?machine=dir&session=shared-id")
+                .await
+                .state,
+            "loading"
+        );
     }
 
     #[tokio::test]
@@ -1480,19 +1959,33 @@ mod tests {
         send_as(&app, "alice", "dir", "open", "s1", json!({})).await;
         let uri = "/state?machine=dir&session=s1";
         for _ in 0..200 {
-            if state_as(&app, "alice", uri).await.state == "ready" { break; }
+            if state_as(&app, "alice", uri).await.state == "ready" {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let done = state_as(&app, "alice", uri).await;
-        assert_eq!((done.state.as_str(), done.context["by"].as_str()), ("ready", Some("alice")));
+        assert_eq!(
+            (done.state.as_str(), done.context["by"].as_str()),
+            ("ready", Some("alice"))
+        );
         assert_eq!(state_as(&app, "bob", uri).await.state, "idle");
     }
 
     #[tokio::test]
     async fn identity_leaves_shared_machines_global() {
-        let app = authed(HashMap::from([("live".to_string(), live().shared().build())])).router();
+        let app = authed(HashMap::from([(
+            "live".to_string(),
+            live().shared().build(),
+        )]))
+        .router();
         send_as(&app, "alice", "live", "tick", "a", json!({ "n": 1 })).await;
-        assert_eq!(state_as(&app, "bob", "/state?machine=live&session=b").await.state, "live");
+        assert_eq!(
+            state_as(&app, "bob", "/state?machine=live&session=b")
+                .await
+                .state,
+            "live"
+        );
     }
 
     #[test]
@@ -1510,7 +2003,11 @@ mod tests {
         let key = |id: &str, sid: &str| app.session("m", sid, Some(&Identity(id.into())));
         assert_ne!(key("a:b", "c"), key("a", "b:c"));
         assert_ne!(key("a", "1:x"), key("1:a", "x"));
-        for (id, sid) in [("alice@example.com", "s1"), ("we:ird", "se:ss:ion"), ("", "")] {
+        for (id, sid) in [
+            ("alice@example.com", "s1"),
+            ("we:ird", "se:ss:ion"),
+            ("", ""),
+        ] {
             assert_eq!(app.split_key(&key(id, sid)), (Some(id), sid));
         }
     }
@@ -1519,7 +2016,8 @@ mod tests {
     async fn local_machine_is_embedded_in_page() {
         let (status, html) = get(router(with_local_theme()), "/").await;
         assert_eq!(status, StatusCode::OK);
-        let start = html.find(r#"<script type="application/json" id="fx-local-machines">"#)
+        let start = html
+            .find(r#"<script type="application/json" id="fx-local-machines">"#)
             .expect("local machine script injected");
         assert!(start < html.rfind("</body>").unwrap());
         let body = &html[start..];
@@ -1785,8 +2283,34 @@ mod tests {
     async fn ha_shared_store_history_visible_across_replicas() {
         let store = InMemoryStore::default();
         let store_b = store.clone();
-        store.store("s", "m", &Snapshot { machine_id: "m".into(), state: "a".into(), context: json!({}).into(), version: 1, last_event: None }).await.unwrap();
-        store.store("s", "m", &Snapshot { machine_id: "m".into(), state: "b".into(), context: json!({}).into(), version: 2, last_event: None }).await.unwrap();
+        store
+            .store(
+                "s",
+                "m",
+                &Snapshot {
+                    machine_id: "m".into(),
+                    state: "a".into(),
+                    context: json!({}).into(),
+                    version: 1,
+                    last_event: None,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .store(
+                "s",
+                "m",
+                &Snapshot {
+                    machine_id: "m".into(),
+                    state: "b".into(),
+                    context: json!({}).into(),
+                    version: 2,
+                    last_event: None,
+                },
+            )
+            .await
+            .unwrap();
         let history = store_b.history("s", "m").await;
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].state, "a");

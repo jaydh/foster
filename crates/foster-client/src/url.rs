@@ -38,19 +38,32 @@ thread_local! {
 fn hash_value() -> Option<String> {
     let hash = web_sys::window()?.location().hash().ok()?;
     let raw = hash.strip_prefix('#').filter(|h| !h.is_empty())?;
-    let parts: Option<Vec<String>> =
-        raw.split('/').map(|seg| js_sys::decode_uri_component(seg).ok().and_then(|s| s.as_string())).collect();
+    let parts: Option<Vec<String>> = raw
+        .split('/')
+        .map(|seg| {
+            js_sys::decode_uri_component(seg)
+                .ok()
+                .and_then(|s| s.as_string())
+        })
+        .collect();
     parts.map(|p| p.join("/"))
 }
 
 fn hash_for(value: &str) -> String {
-    let segs: Vec<String> = value.split('/').map(|s| String::from(js_sys::encode_uri_component(s))).collect();
+    let segs: Vec<String> = value
+        .split('/')
+        .map(|s| String::from(js_sys::encode_uri_component(s)))
+        .collect();
     format!("#{}", segs.join("/"))
 }
 
 fn set_hash(value: &str, push: bool) {
-    let Some(window) = web_sys::window() else { return };
-    let Ok(history) = window.history() else { return };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(history) = window.history() else {
+        return;
+    };
     let url = hash_for(value);
     let _ = if push {
         history.push_state_with_url(&JsValue::NULL, "", Some(&url))
@@ -60,9 +73,19 @@ fn set_hash(value: &str, push: bool) {
 }
 
 /// Register the page's `fx-url` root (the first one; there can be one).
-pub fn bind(document: &Document, root: &Element, machine_id: &str, session_id: &str, cache_key: &str) {
-    let Some(spec) = root.get_attribute("fx-url") else { return };
-    let Some((field, event)) = spec.split_once("->") else { return };
+pub fn bind(
+    document: &Document,
+    root: &Element,
+    machine_id: &str,
+    session_id: &str,
+    cache_key: &str,
+) {
+    let Some(spec) = root.get_attribute("fx-url") else {
+        return;
+    };
+    let Some((field, event)) = spec.split_once("->") else {
+        return;
+    };
     if BINDING.with(|b| b.borrow().is_some()) {
         web_sys::console::warn_1(&"foster: only the first fx-url on a page is used".into());
         return;
@@ -83,7 +106,14 @@ pub fn bind(document: &Document, root: &Element, machine_id: &str, session_id: &
     let on_pop = Closure::<dyn FnMut()>::new(move || {
         let Some(want) = hash_value() else { return };
         let have = BINDING.with(|b| {
-            b.borrow().as_ref().and_then(|b| crate::cached(&b.cache_key).and_then(|s| s.context.get(&b.field).and_then(Value::as_str).map(String::from)))
+            b.borrow().as_ref().and_then(|b| {
+                crate::cached(&b.cache_key).and_then(|s| {
+                    s.context
+                        .get(&b.field)
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                })
+            })
         });
         if have.as_deref() != Some(want.as_str()) {
             go(&doc, want);
@@ -101,7 +131,14 @@ fn go(document: &Document, value: String) {
         let mut b = b.borrow_mut();
         let b = b.as_mut()?;
         b.pending = Some(value.clone());
-        Some((b.root.clone(), b.machine_id.clone(), b.session_id.clone(), b.cache_key.clone(), b.field.clone(), b.event.clone()))
+        Some((
+            b.root.clone(),
+            b.machine_id.clone(),
+            b.session_id.clone(),
+            b.cache_key.clone(),
+            b.field.clone(),
+            b.event.clone(),
+        ))
     }) else {
         return;
     };
@@ -137,8 +174,12 @@ pub fn follow(document: &Document, root: &Element, ctx: &Value) {
     }
     let act = BINDING.with(|b| {
         let mut b = b.borrow_mut();
-        let Some(b) = b.as_mut().filter(|b| b.root == *root) else { return Act::Nothing };
-        let Some(value) = ctx.get(&b.field).and_then(Value::as_str).map(String::from) else { return Act::Nothing };
+        let Some(b) = b.as_mut().filter(|b| b.root == *root) else {
+            return Act::Nothing;
+        };
+        let Some(value) = ctx.get(&b.field).and_then(Value::as_str).map(String::from) else {
+            return Act::Nothing;
+        };
         if !b.synced {
             b.synced = true;
             return match hash_value() {
@@ -154,7 +195,11 @@ pub fn follow(document: &Document, root: &Element, ctx: &Value) {
             }
             b.pending = None;
         }
-        if hash_value().as_deref() == Some(value.as_str()) { Act::Nothing } else { Act::Push(value) }
+        if hash_value().as_deref() == Some(value.as_str()) {
+            Act::Nothing
+        } else {
+            Act::Push(value)
+        }
     });
     match act {
         Act::Nothing => {}
@@ -187,6 +232,9 @@ extern "C" {
 /// This tab's slot: the lowest number no other open tab of this origin
 /// holds (a Web Lock held until the tab closes), or None without Web Locks.
 pub async fn tab_slot() -> Option<u32> {
-    let n = wasm_bindgen_futures::JsFuture::from(fx_tab_slot()).await.ok()?.as_f64()?;
+    let n = wasm_bindgen_futures::JsFuture::from(fx_tab_slot())
+        .await
+        .ok()?
+        .as_f64()?;
     (n >= 0.0).then_some(n as u32)
 }
